@@ -245,6 +245,13 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_largest_safe_start_block() {
+        let mut value = example();
+        value["startBlock"] = Value::from("9007199254740991");
+        assert_eq!(parse_config(&value).unwrap().start_block, 9_007_199_254_740_991);
+    }
+
+    #[test]
     fn rejects_unknown_keys_and_invalid_values() {
         let mut value = example();
         value["secret"] = "nope".into();

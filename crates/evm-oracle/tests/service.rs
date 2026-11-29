@@ -175,6 +175,28 @@ mod authorize {
     }
 
     #[tokio::test]
+    async fn accepts_terms_exactly_on_the_window_limits_and_overflow_bound() {
+        let fake = setup();
+        let now = fake.chain.state().now;
+        fake.chain.state().limits = [5, 600, 300, 3600, 10];
+        for overrides in [
+            json!({ "deadline": (now + 300).to_string() }),
+            json!({ "maxPlayers": 10 }),
+            json!({ "amount": (U256::MAX / U256::from(2)).to_string() }),
+        ] {
+            let input = creation_intent(&fake, overrides.clone());
+            let result = fake.service.authorize(&input).await;
+            assert!(result.is_ok(), "{overrides}: {:?}", result.err());
+        }
+        let input =
+            creation_intent(&fake, json!({ "amount": (U256::MAX / U256::from(2) + U256::from(1)).to_string() }));
+        assert_eq!(error_of(fake.service.authorize(&input)).await, "Invalid game terms");
+        fake.chain.state().limits = [5, 600, 300, 3599, 10];
+        let input = creation_intent(&fake, json!({}));
+        assert_eq!(error_of(fake.service.authorize(&input)).await, "Game exceeds current oracle limits");
+    }
+
+    #[tokio::test]
     async fn rejects_timeouts_and_player_counts_beyond_the_oracle_limits() {
         let fake = setup();
         let input = creation_intent(&fake, json!({ "maxPlayers": 11 }));
@@ -301,6 +323,15 @@ mod private_join {
     }
 
     #[tokio::test]
+    async fn accepts_an_invitation_that_ends_exactly_with_the_window() {
+        let fake = setup();
+        fake.chain.state().games.insert(game_id(), private_game(1, true));
+        let now = fake.chain.state().now;
+        let input = invitation(&fake, Some(now + 300));
+        assert!(fake.service.private_join(&input).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn rejects_invitations_outside_the_five_minute_window() {
         let fake = setup();
         fake.chain.state().games.insert(game_id(), private_game(1, true));
@@ -382,6 +413,7 @@ mod tick_settlement {
         assert_eq!((simulated[0].gameId, simulated[0].secret), (GAME_A, SECRET_A));
         let simulation = &fake.chain.contract_calls(completeGameCall::SELECTOR)[0][0];
         assert_eq!(simulation["from"], operator().to_checksum(None));
+        assert_eq!(simulation["to"], PROXY.to_checksum(None));
         let estimate = &fake.chain.calls("eth_estimateGas")[0][0];
         let data = complete_game_transaction(&fake.service.deployment, GAME_A, SECRET_A).unwrap().data;
         assert_eq!(estimate["from"], operator().to_checksum(None));
@@ -825,6 +857,28 @@ mod index {
     }
 
     #[tokio::test]
+    async fn indexes_block_1_once_the_head_reaches_the_confirmation_depth() {
+        let fake = setup();
+        fake.chain.state().head = 2;
+
+        fake.service.index().await.unwrap();
+
+        assert_eq!(log_ranges(&fake), [("0x0".to_string(), "0x1".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn scans_a_single_new_confirmed_block() {
+        let fake = setup();
+        fake.chain.state().head = 10;
+        fake.service.index().await.unwrap();
+        fake.chain.state().head = 11;
+
+        fake.service.index().await.unwrap();
+
+        assert_eq!(log_ranges(&fake)[1], ("0xa".to_string(), "0xa".to_string()));
+    }
+
+    #[tokio::test]
     async fn stores_decoded_deployment_events_and_advances_the_cursor() {
         let fake = setup();
         let foreign = joined_log(3, alloy_primitives::Address::repeat_byte(0x44));
@@ -898,6 +952,8 @@ mod index {
         fake.service.index().await.unwrap();
 
         assert_eq!(fake.chain.calls("eth_getLogs").len(), 1);
+        // A cursor exactly at the confirmed head is not a reorganization.
+        assert_eq!(fake.service.store().cursor().unwrap().map(|cursor| cursor.block), Some(9));
     }
 
     #[tokio::test]

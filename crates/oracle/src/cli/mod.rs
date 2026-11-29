@@ -238,7 +238,8 @@ where
         if stats.is_empty() {
             return Ok(summary);
         }
-        let only_errors = stats.errors > 0 && stats.completed == 0 && stats.not_ready == 0;
+        // The stats are not empty, so with nothing completed or waiting, every game failed.
+        let only_errors = stats.completed == 0 && stats.not_ready == 0;
         if !only_errors && stats.not_ready == 0 {
             return Ok(summary);
         }
