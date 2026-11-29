@@ -1548,6 +1548,11 @@ mod tests {
         let desynced = tracked_game(&h);
         h.service.db.mark_game_desynced(&desynced).unwrap();
         assert_eq!(h.service.requeue_game(&desynced), Ok(()));
+        // A completed game can be queued again, and it goes back to pending.
+        let completed = tracked_game(&h);
+        h.service.db.mark_game_completed(&completed).unwrap();
+        assert_eq!(h.service.requeue_game(&completed), Ok(()));
+        assert_eq!(h.service.db.get_game_status(&completed).as_deref(), Some("pending"));
     }
 
     #[tokio::test]

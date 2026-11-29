@@ -134,10 +134,13 @@ impl Oracle {
         command
     }
 
-    /// Runs a one-shot command to completion off the async runtime.
+    /// Runs a one-shot command to completion, and kills it if it hangs.
     async fn run(&self, args: &[&str]) -> (i32, String, String) {
-        let mut command = self.command(args);
-        let output = tokio::task::spawn_blocking(move || command.output().unwrap()).await.unwrap();
+        let mut command = tokio::process::Command::from(self.command(args));
+        let output = tokio::time::timeout(Duration::from_secs(60), command.kill_on_drop(true).output())
+            .await
+            .expect("the command ends")
+            .unwrap();
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
         (output.status.code().unwrap(), text(output.stdout), text(output.stderr))
     }

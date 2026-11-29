@@ -1147,6 +1147,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn provided_readiness_with_its_account_needs_no_chain_read() {
+        let h = harness(None);
+        let (address, pda, random_hash) = store_game(&h, [0x29; 32]);
+        h.db.replace_game_players(&address, &players(1)).unwrap();
+        // The chain no longer shows the game, and the context carries no snapshot,
+        // so only the readiness given to `complete_game` makes it ready.
+        serve_game(&h, None);
+        serve_submission(&h);
+        let readiness =
+            Readiness { ready: true, game_account: Some(game_account(1, 1, 1, 0, 60)), evaluated_at: Some(1) };
+        let result = h.manager.complete_game(&address, Some(readiness), Some(context(pda, random_hash, None))).await;
+        assert!(result.success, "{result:?}");
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 1);
+        h.manager.reset_registry_prefetch_schedule(&address);
+    }
+
+    #[tokio::test]
     async fn registry_desync_marks_the_game() {
         let h = harness(None);
         let (address, _, _) = store_game(&h, [0x29; 32]);
