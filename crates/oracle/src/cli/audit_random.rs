@@ -548,7 +548,10 @@ mod tests {
     async fn audit_output(h: &Harness, options: CliOptions, typed: &str) -> anyhow::Result<String> {
         let mut input = std::io::Cursor::new(typed.as_bytes().to_vec());
         let mut out = Vec::new();
-        audit(&h.service, options, &mut input, &mut out).await?;
+        // An audit that never ends must fail here, not hang the test.
+        tokio::time::timeout(Duration::from_secs(30), audit(&h.service, options, &mut input, &mut out))
+            .await
+            .expect("the audit ends")?;
         Ok(String::from_utf8(out).unwrap())
     }
 
@@ -670,10 +673,7 @@ mod tests {
         let options =
             CliOptions { once: false, with_block_time: true, refresh_from_db_each_tick: true, ..options(Some(&game)) };
         let started = tokio::time::Instant::now();
-        let output = tokio::time::timeout(Duration::from_secs(30), audit_output(&h, options, ""))
-            .await
-            .expect("the audit stops once the game is gone")
-            .unwrap();
+        let output = audit_output(&h, options, "").await.unwrap();
         // The first poll's result never sets the delay; the second doubles it and clamps to 2s.
         assert_eq!(started.elapsed(), Duration::from_millis(100 + 2_000));
         let screens: Vec<&str> = output.split("\x1Bc").filter(|s| !s.is_empty()).collect();
@@ -683,6 +683,29 @@ mod tests {
         assert!(screens[0].contains("n/a (slot unavailable)"), "{}", screens[0]);
         assert!(screens[2].contains("- RPC slot/time: ") && screens[2].contains("Status: completed (account missing)"));
         assert!(screens[2].contains("Tickets: 0 | Players(DB): 1"), "{}", screens[2]);
+        assert!(!screens[2].contains("Fetch game account"), "a missing account is no error: {}", screens[2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_backoff_doubles_while_rate_limited() {
+        let h = harness();
+        let game = h.service.generate_game_secrets(None).unwrap().game_address;
+        // Polls at 0, 100 and 2 100 ms are rate limited; the next one finds the game gone.
+        let start = tokio::time::Instant::now();
+        h.transport.on(move |_, method, _| {
+            let limited = start.elapsed() < Duration::from_millis(3_000);
+            match (method, limited) {
+                ("getSlot", true) => Some(Err(RpcError::http(429, "Too Many Requests", None))),
+                ("getSlot", false) => Some(Ok(json!(101))),
+                ("getAccountInfo", true) => Some(Err(RpcError::transport("RPC request failed: connection reset"))),
+                ("getAccountInfo", false) => Some(Ok(json!({ "value": null }))),
+                _ => None,
+            }
+        });
+        let options = CliOptions { once: false, ..options(Some(&game)) };
+        let output = audit_output(&h, options, "").await.unwrap();
+        assert!(output.contains("Status: completed (account missing)"), "{output}");
+        assert_eq!(start.elapsed(), Duration::from_millis(100 + 2_000 + 4_000));
     }
 
     fn membership(kind: MembershipKind, game: &str, player: &str, ticket_index: u32) -> ProgramDispatch {
@@ -847,6 +870,28 @@ mod tests {
         assert_eq!(parse_args(&args(&["--game", "A", "B"])).unwrap().game_address.as_deref(), Some("A"));
         // Empty arguments (an unset shell variable, say) are ignored.
         assert_eq!(parse_args(&args(&["", "GAME", ""])).unwrap().game_address.as_deref(), Some("GAME"));
+    }
+
+    #[test]
+    fn render_lists_each_lookahead_winner_and_counts_the_wins() {
+        let state = AuditState::default();
+        let players = vec!["alice".to_string(), "bob".to_string()];
+        let screen = render(&RenderInput {
+            game_address: "g",
+            state: &state,
+            current_slot: Some(100),
+            block_time: None,
+            game: None,
+            players: &players,
+            winner_now: None,
+            errors: &[],
+            lookahead_slots: 3,
+            winner_for: &|slot, n| (slot % n) as u32,
+        });
+        assert!(screen.contains("         101 -> index=   2 pos=   3 winner=<new join>\n"), "{screen}");
+        assert!(screen.contains("         102 -> index=   0 pos=   1 winner=alice\n"), "{screen}");
+        assert!(screen.contains("         103 -> index=   1 pos=   2 winner=bob\n"), "{screen}");
+        assert_eq!(screen.matches("(  1/3)").count(), 3, "{screen}");
     }
 
     #[test]

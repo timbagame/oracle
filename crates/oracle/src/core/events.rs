@@ -1057,6 +1057,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn names_registry_syncs_after_refunds() {
+        let h = harness(0);
+        h.db.save_secret_key(&game(), "secret", "hash").unwrap();
+        h.db.track_game(&game(), None, true).unwrap();
+        // The refund leaves no known player while the event counts one ticket.
+        h.processor.handle_player_event(unjoin(&game(), 0, None)).await;
+        settle().await;
+        let syncs = h.hooks.syncs.lock().unwrap().clone();
+        assert_eq!(syncs.first().map(|sync| sync.trigger.as_str()), Some("player unjoined"), "{syncs:?}");
+    }
+
+    #[tokio::test]
     async fn game_initialized_tracks_type() {
         let h = harness(0);
         h.db.save_secret_key(&game(), "secret", "hash").unwrap();
@@ -1237,7 +1249,12 @@ mod tests {
         h.processor.add_program_event_observer(Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         }));
-        let broken = h.processor.add_program_event_observer(Arc::new(|| panic!("observer bug")));
+        let broken_calls = Arc::new(AtomicUsize::new(0));
+        let broken_counter = broken_calls.clone();
+        let broken = h.processor.add_program_event_observer(Arc::new(move || {
+            broken_counter.fetch_add(1, Ordering::SeqCst);
+            panic!("observer bug")
+        }));
 
         h.processor.start_listening().await.unwrap();
         h.processor.start_listening().await.unwrap();
@@ -1260,6 +1277,7 @@ mod tests {
         assert!(h.db.get_game_players(&game).is_empty(), "closing clears the stale players");
         assert_eq!(h.hooks.finalized.lock().unwrap().clone(), vec![game.clone()]);
         assert_eq!(seen.load(Ordering::SeqCst), 5);
+        assert_eq!(broken_calls.load(Ordering::SeqCst), 4, "a removed observer is not called");
 
         h.processor.stop_listening().await;
         h.processor.stop_listening().await;

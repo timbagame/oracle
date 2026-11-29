@@ -1472,6 +1472,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn attempts_complete_with_the_context_and_readiness_they_are_given() {
+        let h = harness(None);
+        let random_hash = [0x34; 32];
+        let pda = find_game_pda(&random_hash, &PROGRAM_ID);
+        let address = pda.to_base58();
+        // Only tracked: the secret comes with the attempt, not from the database.
+        h.db.track_game(&address, None, false).unwrap();
+        h.db.replace_game_players(&address, &players(1)).unwrap();
+        // The chain no longer shows the game, so only the given snapshot makes it ready.
+        serve_game(&h, None);
+        serve_submission(&h);
+        let options = AttemptOptions {
+            context: Some(context(pda, random_hash, None)),
+            readiness: Some(Readiness {
+                ready: true,
+                game_account: Some(game_account(1, 1, 1, 0, 60)),
+                evaluated_at: Some(1),
+            }),
+            ..AttemptOptions::new(&address)
+        };
+        let result = h.manager.attempt_game_completion(options).await.unwrap().unwrap();
+        assert!(result.success, "{result:?}");
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 1);
+        h.manager.reset_registry_prefetch_schedule(&address);
+    }
+
+    #[tokio::test]
+    async fn scan_resolution_reads_the_chain_and_shares_the_block_time() {
+        use crate::core::scan::ScanCompletion;
+        let h = harness(None);
+        let (address, _, _) = store_game(&h, [0x35; 32]);
+        // A cached ready snapshot is ignored: the scan always reads the chain.
+        let cached = Readiness { ready: true, game_account: Some(game_account(1, 1, 1, 0, 60)), evaluated_at: Some(1) };
+        h.cache.lock().unwrap().insert(address.clone(), cached);
+        let game = game_account(0, 5, 2, 1_000, 60);
+        serve_game(&h, Some(game.clone()));
+        let cache = BlockTimeCache::default();
+        let resolution = ScanCompletion::resolve(&h.manager, &address, &cache).await.unwrap();
+        let ReadinessResolution::Resolved { ready, readiness, .. } = resolution else {
+            panic!("the stored game resolves: {resolution:?}")
+        };
+        assert!(!ready, "zero tickets are never ready");
+        assert_eq!(readiness.game_account, Some(game));
+        let block_time = h.manager.get_blockchain_time().await;
+        assert_eq!(cache.get(), Some(block_time), "the scan cycle shares the block time");
+    }
+
+    #[tokio::test]
     async fn prevents_concurrent_completions_for_the_same_game() {
         let h = harness(None);
         let (address, pda, random_hash) = store_game(&h, [0x32; 32]);

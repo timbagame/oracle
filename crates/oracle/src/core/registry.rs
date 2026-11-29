@@ -502,6 +502,22 @@ mod tests {
     }
 
     #[test]
+    fn dense_stats_have_indexes_only_when_not_empty() {
+        assert_eq!(RegistryStats::dense(0), RegistryStats { count: 0, max_index: None, min_index: None });
+        assert_eq!(RegistryStats::dense(3), RegistryStats { count: 3, max_index: Some(2), min_index: Some(0) });
+    }
+
+    #[test]
+    fn the_cached_analysis_is_reused_only_for_the_same_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(OracleDatabase::open(dir.path().join("o.sqlite").to_str().unwrap()).unwrap());
+        let manager = RegistrySyncManager::new(db, None, false, None);
+        assert!(!manager.cached_or_analyze("g", 3, 3).needs_reconciliation);
+        assert!(manager.cached_or_analyze("g", 2, 3).needs_reconciliation, "a new player count is analyzed again");
+        assert!(manager.cached_or_analyze("g", 2, 2).expected_matches, "a new expected count is analyzed again");
+    }
+
+    #[test]
     fn replays_swap_remove_unjoins() {
         let events = vec![
             RegistryEvent::Join { ticket_index: 0, player_address: "a".into() },
