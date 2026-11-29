@@ -670,7 +670,10 @@ mod tests {
         let options =
             CliOptions { once: false, with_block_time: true, refresh_from_db_each_tick: true, ..options(Some(&game)) };
         let started = tokio::time::Instant::now();
-        let output = audit_output(&h, options, "").await.unwrap();
+        let output = tokio::time::timeout(Duration::from_secs(30), audit_output(&h, options, ""))
+            .await
+            .expect("the audit stops once the game is gone")
+            .unwrap();
         // The first poll's result never sets the delay; the second doubles it and clamps to 2s.
         assert_eq!(started.elapsed(), Duration::from_millis(100 + 2_000));
         let screens: Vec<&str> = output.split("\x1Bc").filter(|s| !s.is_empty()).collect();

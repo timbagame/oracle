@@ -1620,6 +1620,17 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_game_is_finalized() {
+        let db = db();
+        db.track_game("g", None, false).unwrap();
+        db.mark_game_closed("g").unwrap();
+        assert_eq!(db.set_auto_complete_disabled("g", true).unwrap(), Err(ToggleFailure::Finalized));
+        assert_eq!(db.reset_completion_attempts("g", false).unwrap(), Err(ResetFailure::Finalized));
+        assert_eq!(db.reset_completion_attempts("g", true).unwrap(), Ok(()));
+        assert_eq!(db.get_game_status("g").as_deref(), Some("pending"));
+    }
+
+    #[test]
     fn resets_finalized_games_only_when_allowed() {
         let db = db();
         db.track_game("g", None, false).unwrap();

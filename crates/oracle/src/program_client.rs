@@ -388,7 +388,8 @@ mod tests {
                                 .encode([39u8, 144, 49, 106, 108, 210, 183, 38, 1])
                         );
                         ws.send(notification(12, Value::Null, broken)).await.unwrap();
-                        ws.send(notification(13, Value::Null, joined_logs(5))).await.unwrap();
+                        // The last slot a JavaScript number holds exactly is still delivered.
+                        ws.send(notification((1 << 53) - 1, Value::Null, joined_logs(5))).await.unwrap();
                         return;
                     } else {
                         ws.send(notification(20 + connection, Value::Null, joined_logs(4))).await.unwrap();
@@ -429,7 +430,7 @@ mod tests {
         // Failed, out-of-range and malformed notifications are skipped without
         // dropping the subscription.
         let ProgramDispatch::PlayerMembership(second) = next(&mut rx).await else { panic!("membership expected") };
-        assert_eq!((second.slot, second.ticket_index), (13, 5));
+        assert_eq!((second.slot, second.ticket_index), ((1 << 53) - 1, 5));
         assert_eq!(connections.load(Ordering::SeqCst), 1);
         // The server then hangs up; the subscription is restored after the reconnect delay.
         let ProgramDispatch::PlayerMembership(third) = next(&mut rx).await else { panic!("membership expected") };
@@ -438,6 +439,10 @@ mod tests {
 
         client.remove_event_listener(ignored).await;
         assert_eq!(client.listener_count(), 1);
+        assert!(
+            client.state.lock().await.task.as_ref().is_some_and(|task| !task.is_finished()),
+            "the subscription stays while someone listens"
+        );
         client.remove_event_listener(id).await;
         assert_eq!(client.listener_count(), 0);
         assert!(client.state.lock().await.task.is_none());
@@ -502,6 +507,8 @@ mod tests {
         assert_eq!(client.listener_count(), 1, "only the failed registration is undone");
         assert!(client.state.lock().await.reconnect.as_ref().is_some_and(|timer| !timer.is_finished()));
         client.close().await;
+        assert_eq!(client.listener_count(), 0, "closing drops every listener");
+        assert!(client.state.lock().await.reconnect.is_none(), "closing cancels the reconnect");
     }
 
     #[tokio::test]
@@ -581,8 +588,8 @@ mod tests {
             client.schedule_reconnect(&mut state);
             state.reconnect.take().unwrap()
         };
-        // The client is stopped while the attempt is in flight.
-        client.state.lock().await.generation += 1;
+        // The subscription is stopped while the attempt is in flight, and someone still listens.
+        client.stop_subscription().await;
         timer.await.unwrap();
         assert!(client.state.lock().await.reconnect.is_none());
     }
