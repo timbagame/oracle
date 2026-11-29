@@ -936,6 +936,7 @@ mod tests {
         // With one, the hook decides and the loop goes straight into the next cycle.
         let (_dir, db, _completion, _metrics, runner) = setup((0..2).map(|_| Ok(resolved(true))).collect(), success);
         track(&db, "g1", true);
+        let started = tokio::time::Instant::now();
         let summary = runner
             .bounded_scan_loop(ScanLoopOptions {
                 wait_between_cycles_ms: Some(3_600_000),
@@ -946,5 +947,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(summary.cycles, 2);
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO, "no wait between the cycles");
     }
 }
