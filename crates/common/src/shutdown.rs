@@ -37,7 +37,8 @@ impl Shutdown {
 
     /// Sleeps for `ms` or until shutdown, whichever comes first.
     pub async fn sleep(&self, ms: u64) {
-        if ms == 0 || self.is_triggered() {
+        // A triggered shutdown also returns at once: `wait` sees the current value first.
+        if ms == 0 {
             return;
         }
         tokio::select! {
@@ -67,6 +68,7 @@ mod tests {
         });
         shutdown.sleep(60_000).await;
         assert_eq!(started.elapsed(), Duration::from_millis(60));
+        assert!(shutdown.is_triggered());
         shutdown.wait().await;
         shutdown.sleep(60_000).await;
         assert_eq!(started.elapsed(), Duration::from_millis(60));

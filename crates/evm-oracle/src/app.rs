@@ -38,9 +38,8 @@ pub async fn run_cycles<F, Fut>(
             last_warning = now_ms();
             warn(CYCLE_FAILED_MESSAGE);
         }
-        if !shutdown.is_triggered() {
-            shutdown.sleep(poll_ms).await;
-        }
+        // `sleep` returns at once after a trigger.
+        shutdown.sleep(poll_ms).await;
     }
 }
 
@@ -94,6 +93,31 @@ mod tests {
         for invalid in ["", "0x12", &"1".repeat(66), &format!("0x{}", "g".repeat(64))] {
             assert_eq!(parse_operator_key(invalid).unwrap_err().to_string(), "Invalid EVM operator key file");
         }
+    }
+
+    #[tokio::test]
+    async fn a_failure_exactly_one_minute_after_a_warning_is_not_warned_again() {
+        let shutdown = Shutdown::new();
+        let ticks = Cell::new(0);
+        let warnings = RefCell::new(0);
+        let clock = Cell::new(1_000_000);
+        run_cycles(
+            || {
+                ticks.set(ticks.get() + 1);
+                if ticks.get() == 2 {
+                    clock.set(1_000_000 + WARNING_INTERVAL_MS);
+                    shutdown.trigger();
+                }
+                async { anyhow::bail!("rpc unavailable") }
+            },
+            1,
+            &shutdown,
+            || clock.get(),
+            |_| *warnings.borrow_mut() += 1,
+        )
+        .await;
+        assert_eq!(ticks.get(), 2);
+        assert_eq!(*warnings.borrow(), 1);
     }
 
     #[tokio::test]

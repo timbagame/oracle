@@ -13,7 +13,8 @@ use crate::token::policy::{normalize_mint, normalize_token_decimals, StoredToken
 
 const DEFAULT_STATUS: &str = "pending";
 const PENDING_SCAN_LIMIT: i64 = 50;
-pub const COMPLETION_RECOVERY_COOLDOWN_MS: i64 = 5 * 60 * 1000;
+/// Five minutes.
+pub const COMPLETION_RECOVERY_COOLDOWN_MS: i64 = 300_000;
 
 mod sql {
     pub const INSERT_SECRET_KEY: &str =
@@ -1262,6 +1263,7 @@ mod tests {
         assert_eq!((stats.total_secrets, stats.used_secrets, stats.completed_games), (1, 1, 1));
         assert!(db.reactivate_secret_key("g1").unwrap());
         assert!(db.get_secret_key("g1").is_some());
+        assert!(!db.reactivate_secret_key("missing").unwrap());
     }
 
     #[test]
@@ -1603,6 +1605,29 @@ mod tests {
         assert_eq!(db.is_auto_complete_disabled("unknown"), None);
         assert_eq!(db.get_completion_attempt_state(""), None);
         assert_eq!(db.get_completion_attempt_state("unknown"), None);
+    }
+
+    #[test]
+    fn a_desynced_game_can_still_be_toggled_and_reset() {
+        let db = db();
+        db.track_game("g", None, false).unwrap();
+        db.increment_completion_attempts("g").unwrap();
+        db.mark_game_desynced("g").unwrap();
+        assert_eq!(db.get_game_status("g").as_deref(), Some("desynced"));
+        assert_eq!(db.set_auto_complete_disabled("g", true).unwrap(), Ok(true));
+        assert_eq!(db.reset_completion_attempts("g", false).unwrap(), Ok(()));
+        assert_eq!(db.get_completion_attempt_state("g").unwrap().completion_attempts, 0);
+    }
+
+    #[test]
+    fn a_cancelled_game_is_finalized() {
+        let db = db();
+        db.track_game("g", None, false).unwrap();
+        db.mark_game_closed("g").unwrap();
+        assert_eq!(db.set_auto_complete_disabled("g", true).unwrap(), Err(ToggleFailure::Finalized));
+        assert_eq!(db.reset_completion_attempts("g", false).unwrap(), Err(ResetFailure::Finalized));
+        assert_eq!(db.reset_completion_attempts("g", true).unwrap(), Ok(()));
+        assert_eq!(db.get_game_status("g").as_deref(), Some("pending"));
     }
 
     #[test]

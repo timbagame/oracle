@@ -531,6 +531,30 @@ fn completed_events_queue_verification_jobs() {
 }
 
 #[test]
+fn stored_completions_and_empty_batches_change_nothing() {
+    let f = fixture(IndexerDatabaseOptions { cache_rebuild_interval_ms: Some(0), ..Default::default() });
+    assert_eq!(f.db.apply(&f.events, &cursor(&f.completed_signature, 12)).unwrap(), 2);
+    let completed = IndexedEvents { completed: f.events.completed.clone(), ..Default::default() };
+    assert_eq!(f.db.apply(&completed, &cursor(&f.completed_signature, 13)).unwrap(), 0, "already stored");
+    let generation = f.db.cache_generation();
+    assert_eq!(f.db.apply(&IndexedEvents::default(), &cursor(&f.completed_signature, 14)).unwrap(), 0);
+    assert_eq!(f.db.cache_generation(), generation, "an empty batch does not rebuild the caches");
+}
+
+#[test]
+fn stores_index_times_in_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("indexer.sqlite");
+    let now: ManualClock = Arc::new(AtomicI64::new(5_500_999));
+    let options = IndexerDatabaseOptions { wall_clock: Some(clock_of(&now)), ..Default::default() };
+    let f = fixture_at(path.to_str().unwrap(), options);
+    f.db.apply(&f.events, &cursor(&f.completed_signature, 12)).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let indexed_at: i64 = conn.query_row("SELECT indexed_at FROM games", [], |row| row.get(0)).unwrap();
+    assert_eq!(indexed_at, 5_500);
+}
+
+#[test]
 fn caches_verified_game_payloads_by_key() {
     let db = IndexerDatabase::open(":memory:").unwrap();
     assert_eq!(db.get_verified_game("game:1").unwrap(), None);
@@ -576,6 +600,7 @@ fn reports_backfill_state() {
 #[test]
 fn closed_databases_fail_cleanly() {
     let db = IndexerDatabase::open(":memory:").unwrap();
+    assert!(db.is_open());
     db.close();
     assert!(!db.is_open());
     assert!(db.get_tokens().is_err());

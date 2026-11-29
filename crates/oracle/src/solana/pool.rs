@@ -136,7 +136,8 @@ impl RpcPool {
     }
 
     pub fn active_endpoint(&self) -> &str {
-        &self.endpoints[self.active.load(Ordering::SeqCst).min(self.endpoints.len() - 1)]
+        // Only `promote` writes the index, and only with the index of one of the endpoints.
+        &self.endpoints[self.active.load(Ordering::SeqCst)]
     }
 
     pub fn endpoints(&self) -> &[String] {
@@ -479,6 +480,7 @@ mod tests {
             vec!["https://x", "8899", r#"{"a":1}"#]
         );
         assert!(parse_rpc_endpoint_list(None).unwrap_err().contains("required"));
+        assert!(parse_rpc_endpoint_list(Some("  ")).unwrap_err().contains("required"));
         assert!(parse_rpc_endpoint_list(Some("[nope]")).unwrap_err().contains("JSON array"));
         // Only a value wrapped in brackets on both ends is JSON; a lone bracket is a list entry.
         assert_eq!(parse_rpc_endpoint_list(Some("https://x/]")).unwrap(), vec!["https://x/]"]);
@@ -630,6 +632,45 @@ mod tests {
         assert_eq!(waited[0], RPC_RETRY_MAX_DELAY_MS as u64, "Retry-After is capped");
         // Second attempt without Retry-After: base 500ms * 2^1 plus up to 500ms jitter.
         assert!((1_000..1_500).contains(&waited[1]), "{waited:?}");
+    }
+
+    #[test]
+    fn retry_delays_add_jitter() {
+        // Up to one base delay of jitter: 100 draws all under 1 ms are practically impossible.
+        assert!((0..100).any(|_| compute_retry_delay_ms(0, None) > RPC_RETRY_BASE_DELAY_MS));
+    }
+
+    #[test]
+    fn failures_without_fallback_are_logged_except_missing_blocks() {
+        // Runs again in a child process to read the log.
+        if std::env::var_os("TIMBA_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "solana::pool::tests::failures_without_fallback_are_logged_except_missing_blocks",
+                    "--nocapture",
+                ])
+                .env("TIMBA_CHILD", "1")
+                .env("LOG_LEVEL", "info")
+                .env_remove("LOG_SILENT")
+                .output()
+                .unwrap();
+            let logs =
+                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success(), "{output:?}");
+            assert!(logs.contains("RPC call getSlot failed on endpoint 1 (a) without fallback"), "{logs}");
+            assert!(!logs.contains("getBlockTime"), "{logs}");
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let transport = FakeTransport::new();
+            transport.push("getSlot", Err(RpcError::json_rpc(-32602, "Invalid params")));
+            transport.push("getBlockTime", Err(RpcError::json_rpc(BLOCK_NOT_AVAILABLE, "Block not available")));
+            let pool = RpcPool::with_transport(&["https://a".into()], transport).unwrap();
+            assert!(pool.get_slot().await.is_err());
+            assert!(pool.get_block_time(9).await.is_err());
+        });
     }
 
     #[test]

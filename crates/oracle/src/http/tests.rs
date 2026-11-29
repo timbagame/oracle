@@ -582,6 +582,6 @@ mod service_api {
         let complete = format!(r#"{{"gameAddress":"{game}"}}"#);
         let (status, body, _) = call(&app, "POST", "/games/complete-now", Some(&complete), true).await;
         assert_eq!((status, body["status"].clone()), (StatusCode::OK, json!("in-flight")));
-        service.close().await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), service.close()).await.expect("close ends");
     }
 }

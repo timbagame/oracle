@@ -578,6 +578,17 @@ mod tests {
     }
 
     #[test]
+    fn a_null_base_fee_means_a_chain_without_one() {
+        let block = parse_block(&json!({
+            "hash": format!("0x{}", "ab".repeat(32)),
+            "timestamp": "0x1",
+            "baseFeePerGas": null,
+        }))
+        .unwrap();
+        assert_eq!(block.base_fee_per_gas, None);
+    }
+
+    #[test]
     fn classifies_reverts_like_viem() {
         assert!(node(3, "execution reverted", Some(json!("0x1234"))).is_contract_revert());
         assert!(node(-32603, "internal error", None).is_contract_revert());
@@ -736,7 +747,8 @@ mod tests {
             assert_eq!((wrapped.signature, wrapped.init), (inner.clone(), Some(init)));
             assert_eq!(wrapped.authorization.authority(), Some(account().address()));
             let plain = unwrap(&hex(&fixture["plain"])).unwrap();
-            assert_eq!((plain.signature, plain.init), (inner, None));
+            assert_eq!((plain.signature, plain.init), (inner.clone(), None));
+            assert!(unwrap(&inner).is_none(), "a signature without the magic suffix is not wrapped");
         }
 
         #[tokio::test]

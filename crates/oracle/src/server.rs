@@ -388,12 +388,16 @@ mod tests {
             }),
             worker("scan loop", |_| async { Err(anyhow::anyhow!("database is locked").context("cycle")) }.boxed()),
         ];
-        let exit = run_background(ok_init(), workers, Shutdown::new()).await;
+        // A crash that is never reported must fail here, not wait forever for the sibling.
+        async fn within(exit: impl std::future::Future<Output = BackgroundExit>) -> BackgroundExit {
+            tokio::time::timeout(Duration::from_secs(10), exit).await.expect("the crash is reported")
+        }
+        let exit = within(run_background(ok_init(), workers, Shutdown::new())).await;
         assert!(matches!(&exit, BackgroundExit::Crashed(m) if m == "scan loop: cycle: database is locked"), "{exit:?}");
         assert_eq!(sibling_stopped.load(Ordering::SeqCst), 1);
 
         let panicking = vec![worker("indexer", |_| async { panic!("index out of bounds") }.boxed())];
-        let exit = run_background(ok_init(), panicking, Shutdown::new()).await;
+        let exit = within(run_background(ok_init(), panicking, Shutdown::new())).await;
         assert!(
             matches!(&exit, BackgroundExit::Crashed(m) if m.starts_with("indexer: task") && m.contains("panicked")),
             "{exit:?}"
@@ -445,6 +449,57 @@ mod tests {
             .boxed()
         };
         scan_worker(failing, signal).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scan_that_ends_with_the_shutdown_is_not_logged_as_a_restart() {
+        // Runs again in a child process to read what the worker logs.
+        if std::env::var_os("TIMBA_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::tests::a_scan_that_ends_with_the_shutdown_is_not_logged_as_a_restart",
+                    "--nocapture",
+                ])
+                .env("TIMBA_CHILD", "1")
+                .env("LOG_LEVEL", "info")
+                .env_remove("LOG_SILENT")
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                stderr.matches("Background scan loop exited unexpectedly; restarting...").count(),
+                1,
+                "{stderr}"
+            );
+            assert_eq!(stderr.matches("Background scan loop failed: database is locked").count(), 1, "{stderr}");
+            assert!(!stderr.contains("aborted by shutdown"), "{stderr}");
+            return;
+        }
+        // Each worker ends early once without a shutdown, then ends with the shutdown.
+        for fail in [false, true] {
+            let signal = Shutdown::new();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (stop, count) = (signal.clone(), calls.clone());
+            let scan = move |_| {
+                let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+                let stop = stop.clone();
+                async move {
+                    if !first {
+                        stop.trigger();
+                    }
+                    match (fail, first) {
+                        (true, true) => anyhow::bail!("database is locked"),
+                        (true, false) => anyhow::bail!("aborted by shutdown"),
+                        (false, _) => Ok(ScanLoopSummary::default()),
+                    }
+                }
+                .boxed()
+            };
+            scan_worker(scan, signal).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
     }
 
     fn jobs(path: &std::path::Path) -> Vec<(String, i64)> {

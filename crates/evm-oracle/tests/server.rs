@@ -88,6 +88,15 @@ async fn all_routes_require_bearer_auth_and_body_limits_cannot_be_bypassed() {
         .unwrap();
     assert_eq!(send(&router, streamed).await.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
+    // A streamed body of exactly 16 KiB is read, then rejected as invalid JSON.
+    let chunks =
+        futures::stream::iter((0..16).map(|_| Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'x'; 1_024]))));
+    let exact = Request::post("/evm/private-join")
+        .header("authorization", "Bearer test-token")
+        .body(Body::from_stream(chunks))
+        .unwrap();
+    assert_eq!(send(&router, exact).await.status(), StatusCode::BAD_REQUEST);
+
     let invalid = Request::post("/evm/authorize")
         .header("authorization", "Bearer test-token")
         .body(Body::from("not json"))
@@ -169,6 +178,12 @@ async fn health_allows_three_long_poll_intervals() {
     assert_eq!(body(response).await["status"], "healthy");
     fake.service.last_cycle_at.store(fake.service.now_ms() - 60_001, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(send(&app, get("/evm/health")).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // Exactly three intervals old is already stale.
+    fake.set_now_ms(1_700_000_000_000);
+    fake.service.last_cycle_at.store(1_700_000_000_000 - 60_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(send(&app, get("/evm/health")).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    fake.service.last_cycle_at.store(1_700_000_000_000 - 59_999, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(send(&app, get("/evm/health")).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -239,6 +254,10 @@ async fn pages_public_games_with_their_on_chain_state() {
     let second_ids: Vec<&Value> = second["games"].as_array().unwrap().iter().map(|game| &game["id"]).collect();
     assert_eq!(second_ids, [&json!(ids[0].to_string())]);
     assert_eq!(second["nextOffset"], Value::Null);
+    // Exactly one full page left has no next page.
+    let last_page = body(send(&router, get("/evm/games?offset=1")).await).await;
+    assert_eq!(last_page["games"].as_array().unwrap().len(), 20);
+    assert_eq!(last_page["nextOffset"], Value::Null);
 }
 
 #[tokio::test]

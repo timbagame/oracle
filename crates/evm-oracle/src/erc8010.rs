@@ -81,13 +81,16 @@ pub fn is_wrapped(signature: &[u8]) -> bool {
 
 /// ox `SignatureErc8010.unwrap`, or `None` when the wrapper is malformed.
 pub fn unwrap(wrapped: &[u8]) -> Option<Wrapped> {
-    if !is_wrapped(wrapped) || wrapped.len() < 64 {
+    if !is_wrapped(wrapped) {
         return None;
     }
-    let length_word = U256::from_be_slice(&wrapped[wrapped.len() - 64..wrapped.len() - 32]);
+    // The magic is the last 32 bytes, and the suffix length the 32 bytes before it.
+    let length_end = wrapped.len() - 32;
+    let length_start = length_end.checked_sub(32)?;
+    let length_word = U256::from_be_slice(&wrapped[length_start..length_end]);
     let suffix_length = usize::try_from(length_word).ok()?;
-    let signature_end = (wrapped.len() - 64).checked_sub(suffix_length)?;
-    let suffix = &wrapped[signature_end..wrapped.len() - 64];
+    let signature_end = length_start.checked_sub(suffix_length)?;
+    let suffix = &wrapped[signature_end..length_start];
     let (auth, to, data) = Suffix::abi_decode_params(suffix).ok()?;
     Some(Wrapped {
         authorization: SignedAuthorization {

@@ -68,21 +68,20 @@ impl RouteRateLimiter {
         };
         let now = (self.now)();
         let mut windows = self.windows.lock().unwrap();
-        match windows.get_mut(path) {
-            Some((started, count)) if now - *started < WINDOW_MS => {
+        if let Some((started, count)) = windows.get_mut(path) {
+            let elapsed = now - *started;
+            if elapsed < WINDOW_MS {
                 *count += 1;
                 if *count <= limit {
                     return RateLimitResult { allowed: true, retry_after_seconds: None };
                 }
-                let remaining = WINDOW_MS - (now - *started);
-                let retry = ((remaining as f64) / 1000.0).ceil().max(1.0) as u64;
-                RateLimitResult { allowed: false, retry_after_seconds: Some(retry) }
-            }
-            _ => {
-                windows.insert(path, (now, 1));
-                RateLimitResult { allowed: true, retry_after_seconds: None }
+                // `elapsed < WINDOW_MS`, so at least 1 ms of the window is left.
+                let retry = (WINDOW_MS - elapsed).unsigned_abs().div_ceil(1000);
+                return RateLimitResult { allowed: false, retry_after_seconds: Some(retry) };
             }
         }
+        windows.insert(path, (now, 1));
+        RateLimitResult { allowed: true, retry_after_seconds: None }
     }
 }
 
@@ -130,6 +129,29 @@ mod tests {
         assert!(!has_valid_bearer_token(Some("abc"), "abc"));
         assert!(!has_valid_bearer_token(None, "abc"));
         assert!(!has_valid_bearer_token(Some("Bearer "), ""));
+        // Two bytes that differ the same way cancel out under `^` but not under `|`.
+        assert!(!has_valid_bearer_token(Some("Bearer ab"), "ba"));
+    }
+
+    #[test]
+    fn request_bodies_stop_at_16_kib_like_api_security_ts() {
+        assert_eq!(MAX_REQUEST_BODY_BYTES, 16_384);
+    }
+
+    #[test]
+    fn a_window_counts_from_its_first_request() {
+        let clock = Arc::new(AtomicI64::new(600));
+        let c = clock.clone();
+        let limiter = RouteRateLimiter::new(Box::new(move || c.load(Ordering::SeqCst)));
+        for _ in 0..10 {
+            assert!(limiter.check("/stats").allowed);
+        }
+        clock.store(1_000, Ordering::SeqCst);
+        assert_eq!(limiter.check("/stats"), RateLimitResult { allowed: false, retry_after_seconds: Some(1) });
+        clock.store(1_599, Ordering::SeqCst);
+        assert!(!limiter.check("/stats").allowed);
+        clock.store(1_600, Ordering::SeqCst);
+        assert!(limiter.check("/stats").allowed);
     }
 
     #[test]

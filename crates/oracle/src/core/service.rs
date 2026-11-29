@@ -141,6 +141,11 @@ fn cancel_timer(timer: Option<(u64, JoinHandle<()>)>) {
     super::cancel_timer(timer.map(|(_, handle)| handle));
 }
 
+/// A cooldown that ends at `next_eligible_at` still holds at `now`.
+fn cooling_down(next_eligible_at: i64, now: i64) -> bool {
+    now < next_eligible_at
+}
+
 fn is_fallback_scan_trigger(trigger: &str) -> bool {
     trigger == "fallback scan" || trigger.starts_with("fallback scan retry")
 }
@@ -888,7 +893,7 @@ impl OracleService {
             let mut retries = self.retries.lock().unwrap();
             if let Some(existing) = retries.get_mut(game_address) {
                 if existing.phase == RetryPhase::Cooldown {
-                    if let Some(next) = existing.next_eligible_at.filter(|next| now < *next) {
+                    if let Some(next) = existing.next_eligible_at.filter(|next| cooling_down(*next, now)) {
                         return Admission::Cooldown(Some(next));
                     }
                     let timer = existing.timer.take();
@@ -924,7 +929,7 @@ impl OracleService {
 
         let state = self.db.get_completion_attempt_state(game_address);
         if let Some(next) = state.as_ref().and_then(|s| s.completion_retry_after) {
-            if now < next {
+            if cooling_down(next, now) {
                 let attempts = state.as_ref().map(|s| s.completion_attempts).unwrap_or(0).max(0) as usize;
                 self.install_completion_cooldown(game_address, game_key, trigger, attempts, next);
                 return Admission::Cooldown(Some(next));
@@ -975,19 +980,10 @@ impl OracleService {
             self.cancel_completion_retry(&game_address);
             return None;
         }
-        let attempt_options = if retry_attempt == 0 {
-            AttemptOptions { game_key, ..options }
-        } else {
-            AttemptOptions {
-                game_key,
-                on_result: options.on_result,
-                success_log: options.success_log,
-                failure_log: options.failure_log,
-                ..AttemptOptions::new(&game_address)
-            }
-        };
+        // `game_key` is `options.game_key`, and a retry's options come from `fire_retry` with only the
+        // key and the logs set, so the options go through unchanged.
         let fallback = is_fallback_scan_trigger(&trigger);
-        match self.attempt_game_completion(attempt_options).await {
+        match self.attempt_game_completion(options).await {
             Ok(None) => {
                 if !fallback {
                     let next = self.next_readiness_attempt(&game_address, mode, retry_attempt);
@@ -1229,7 +1225,7 @@ impl OracleService {
         let persisted = self.db.get_completion_attempt_state(game_address).and_then(|s| s.completion_retry_after);
         let next_eligible_at =
             existing_cooldown.unwrap_or(0).max(persisted.unwrap_or(0)).max(now + COMPLETION_RECOVERY_COOLDOWN_MS);
-        if existing_cooldown.is_some_and(|at| at > now) {
+        if existing_cooldown.is_some_and(|at| cooling_down(at, now)) {
             return;
         }
         if let Some(existing) = self.retries.lock().unwrap().get_mut(game_address) {
@@ -1319,7 +1315,8 @@ impl OracleService {
         // The hook only lives as long as this attempt, which borrows the service.
         let service = self.clone();
         let on_result: super::types::ResultHook = Arc::new(move |result: &CompletionResult| {
-            if !result.success || result.winner_address.is_none() {
+            // Every successful result names its winner; `notify_bot_of_completion` reports one that does not.
+            if !result.success {
                 return;
             }
             let (service, result, address) = (service.clone(), result.clone(), game_address.clone());
@@ -1474,6 +1471,11 @@ mod tests {
     };
     use crate::solana::rpc::RpcError;
 
+    /// Closes the service; a close that waits forever fails the test instead.
+    async fn close(h: &Harness) {
+        tokio::time::timeout(Duration::from_secs(10), h.service.close()).await.expect("close ends");
+    }
+
     fn tracked_game(h: &Harness) -> String {
         h.service.generate_game_secrets(None).unwrap().game_address
     }
@@ -1501,6 +1503,34 @@ mod tests {
         }
         let err = h.service.sign_game_transaction("not base64!").await.unwrap_err();
         assert!(matches!(err, GameTransactionError::Validation(_)));
+        // The limit is 4000 characters: a transaction at the limit reaches the policy checks.
+        let err = h.service.sign_game_transaction(&transaction_of_bytes(3_000)).await.unwrap_err();
+        assert_eq!(err.to_string(), "Transaction must contain initialization and an optional creator join");
+        let err = h.service.sign_game_transaction(&transaction_of_bytes(3_003)).await.unwrap_err();
+        assert_eq!(err.to_string(), "Invalid transaction payload");
+    }
+
+    /// A decodable legacy transaction of exactly `total` bytes, as base64, with no game instruction.
+    fn transaction_of_bytes(total: usize) -> String {
+        use timba_protocol::transaction::{CompiledInstruction, LegacyMessage, MessageHeader, Transaction};
+        let message = |data_len: usize| LegacyMessage {
+            header: MessageHeader {
+                num_required_signatures: 1,
+                num_readonly_signed_accounts: 0,
+                num_readonly_unsigned_accounts: 1,
+            },
+            account_keys: (0..89u8).map(|i| Address([i; 32])).collect(),
+            recent_blockhash: Address([0; 32]),
+            instructions: vec![CompiledInstruction {
+                program_id_index: 88,
+                account_indices: vec![],
+                data: vec![0; data_len],
+            }],
+        };
+        let base = Transaction::from_message(&message(0)).encode().len();
+        let transaction = Transaction::from_message(&message(total - base));
+        assert_eq!(transaction.encode().len(), total);
+        transaction.to_base64()
     }
 
     #[tokio::test]
@@ -1514,6 +1544,19 @@ mod tests {
         assert_eq!(h.service.db.get_completion_attempt_state(&game).unwrap().completion_attempts, 0);
         h.service.db.track_game("orphan", None, false).unwrap();
         assert_eq!(h.service.requeue_game("orphan"), Err(RequeueFailure::MissingSecret));
+        // A desynced game is still pending on chain, so it can be queued again.
+        let desynced = tracked_game(&h);
+        h.service.db.mark_game_desynced(&desynced).unwrap();
+        assert_eq!(h.service.requeue_game(&desynced), Ok(()));
+        // A completed game can be queued again, and it goes back to pending.
+        let completed = tracked_game(&h);
+        h.service.db.mark_game_completed(&completed).unwrap();
+        assert_eq!(h.service.requeue_game(&completed), Ok(()));
+        assert_eq!(h.service.db.get_game_status(&completed).as_deref(), Some("pending"));
+        let cancelled = tracked_game(&h);
+        h.service.db.mark_game_closed(&cancelled).unwrap();
+        assert_eq!(h.service.requeue_game(&cancelled), Ok(()));
+        assert_eq!(h.service.db.get_game_status(&cancelled).as_deref(), Some("pending"));
     }
 
     #[tokio::test]
@@ -1528,6 +1571,8 @@ mod tests {
         let mint_a = Address::parse(MINT_A).unwrap();
         let err = h.service.check_creation_policy(&mint_a, 1).await.unwrap_err();
         assert_eq!(err.code, RejectionCode::AmountBelowMinimum);
+        assert_eq!(err.minimum_amount_raw.as_deref(), Some(policies[0].minimum_amount_raw.as_str()));
+        assert_eq!(err.revision, Some(1));
         assert_eq!(err.accepted_minimum_amount_raw.as_deref(), Some(policies[0].accepted_minimum_amount_raw.as_str()));
         let accepted: u64 = policies[0].accepted_minimum_amount_raw.parse().unwrap();
         h.service.check_creation_policy(&mint_a, accepted).await.unwrap();
@@ -1535,6 +1580,7 @@ mod tests {
         let mint_b = Address::parse(MINT_B).unwrap();
         let err = h.service.check_creation_policy(&mint_b, 1_000_000).await.unwrap_err();
         assert_eq!(err.code, RejectionCode::PolicyUnavailable);
+        assert_eq!(err.revision, Some(1), "a policy without a price keeps its revision");
         let unknown = Address([9; 32]);
         let err = h.service.check_creation_policy(&unknown, 1).await.unwrap_err();
         assert_eq!(err.code, RejectionCode::UnsupportedMint);
@@ -1619,13 +1665,25 @@ mod tests {
         );
         // Permanent failures stop the fallback scan as well.
         assert!(h.service.automatic_completion_stop_reason(&game, "fallback scan").is_some());
+        // Without a permanent failure only the fallback scan may try again.
+        let transient = tracked_game(&h);
+        for _ in 0..MAX_COMPLETION_ATTEMPTS {
+            h.service.db.increment_completion_attempts(&transient).unwrap();
+        }
+        // Rows from before the failure kind column have no kind.
+        exec_sql(
+            h._dir.path(),
+            &format!("UPDATE game_tracking SET completion_failure_kind = NULL WHERE game_address = '{transient}'"),
+        );
+        assert_eq!(h.service.automatic_completion_stop_reason(&transient, "fallback scan"), None);
+        assert!(h.service.automatic_completion_stop_reason(&transient, "player joined").is_some());
         h.service.set_auto_complete_disabled(&game, true).unwrap().unwrap();
         assert_eq!(h.service.automatic_completion_stop_reason(&game, "x").as_deref(), Some("auto-complete disabled"));
-        h.service.close().await;
+        close(&h).await;
         assert_eq!(h.service.automatic_completion_stop_reason(&game, "x").as_deref(), Some("service shutting down"));
         assert_eq!(h.service.complete_game_now(&game).await, None);
         // Closing again is harmless.
-        h.service.close().await;
+        close(&h).await;
     }
 
     #[test]
@@ -1694,6 +1752,8 @@ mod tests {
     // -- ported oracle-service.ts cases -----------------------------------------
 
     use crate::core::scan::ScanLoopOptions;
+    use crate::indexed_events::GameClosedEvent;
+    use crate::program_client::ProgramDispatch;
     use base64::Engine;
     use futures::{SinkExt, StreamExt};
     use serde_json::{json, Value};
@@ -1970,7 +2030,7 @@ mod tests {
         let (game, _) = ready_game(&h);
 
         assert!(h.service.complete_game_now(&game).await.unwrap().success);
-        h.service.close().await;
+        close(&h).await;
         assert_eq!(bodies.try_recv().unwrap()["gameAddress"], game.as_str());
     }
 
@@ -1989,7 +2049,8 @@ mod tests {
         };
         // A non-200 response is logged, not raised.
         h.service.notify_bot_of_completion("g", &result).await.unwrap();
-        assert_eq!(bodies.recv().await.unwrap()["gameAddress"], "g");
+        let body = tokio::time::timeout(Duration::from_secs(5), bodies.recv()).await.expect("bot notified").unwrap();
+        assert_eq!(body["gameAddress"], "g");
 
         let incomplete = CompletionResult { tx_hash: None, ..result.clone() };
         assert_eq!(
@@ -2025,7 +2086,7 @@ mod tests {
         let (other, _) = ready_game(&h);
         assert_eq!(h.service.queue_game_completion(&other), None);
         eventually(|| h.service.db.get_game_status(&other).as_deref() == Some("completed")).await;
-        h.service.close().await;
+        close(&h).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2098,7 +2159,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert_eq!(h.service.db.get_game_status(&game).as_deref(), Some("completed"));
         assert_eq!(h.service.expiry.scheduled(&game), None);
-        h.service.close().await;
+        close(&h).await;
     }
 
     #[tokio::test]
@@ -2114,7 +2175,7 @@ mod tests {
 
         h.service.complete_game_now(&game).await.unwrap();
         assert!(h.service.expiry.scheduled(&game).is_some());
-        h.service.close().await;
+        close(&h).await;
         assert_eq!(h.service.expiry.scheduled(&game), None);
     }
 
@@ -2468,7 +2529,7 @@ mod tests {
         // Exhausted readiness retries drop the entry.
         h.service.schedule_readiness_retry(&game, None, "t", READINESS_RETRY_DELAYS_MS.len() + 1);
         assert!(h.service.retries.lock().unwrap().is_empty());
-        h.service.close().await;
+        close(&h).await;
         h.service.retries.lock().unwrap().insert(game.clone(), active_entry(RetryMode::Transient, 1, None));
         h.service.schedule_completion_retry(&game, None, "t", 2);
         assert!(h.service.retries.lock().unwrap().is_empty(), "closing services cancel retries");
@@ -2554,7 +2615,11 @@ mod tests {
                 wait_between_cycles_ms: Some(0),
                 wait_for_pending_only: false,
                 cleanup_after_cycle_hours: Some(24),
-                should_continue: Some(Arc::new(|_, _| false)),
+                // The loop stops at the first no, so it never asks again.
+                should_continue: Some(Arc::new(|_, cycle| {
+                    assert_eq!(cycle, 1, "the loop went on after a no");
+                    false
+                })),
                 signal: None,
             })
             .await
@@ -2626,7 +2691,7 @@ mod tests {
         assert!(h.service.retries.lock().unwrap().is_empty());
 
         // Closing services ignore event-driven attempts.
-        h.service.close().await;
+        close(&h).await;
         h.service.clone().try_auto_complete(None, game.clone(), "player joined".into()).await;
         assert!(h.service.retries.lock().unwrap().is_empty());
     }
@@ -2780,7 +2845,7 @@ mod tests {
         h.service.stop_event_listening().await;
         assert!(!h.service.get_stats().event_listening);
         h.service.stop_event_listening().await;
-        h.service.close().await;
+        close(&h).await;
         assert!(!h.service.db().is_open());
     }
 
@@ -2943,6 +3008,141 @@ mod tests {
         h.service.retries.lock().unwrap().insert("g".into(), active_entry(RetryMode::Transient, 2, None));
         assert_eq!(h.service.next_transient_attempt("g", RetryMode::Transient, 9), 3);
         assert_eq!(h.service.next_readiness_attempt("g", RetryMode::Transient, 9), 1);
+        // A cooldown entry, or an active entry that has not counted yet, does not decide.
+        for (game, mode) in [("t", RetryMode::Transient), ("r", RetryMode::Readiness)] {
+            let cooldown = CompletionRetry { phase: RetryPhase::Cooldown, ..active_entry(mode, 3, None) };
+            h.service.retries.lock().unwrap().insert(game.into(), cooldown);
+        }
+        h.service.retries.lock().unwrap().insert("z".into(), active_entry(RetryMode::Transient, 0, None));
+        assert_eq!(h.service.next_transient_attempt("t", RetryMode::Transient, 5), 6);
+        assert_eq!(h.service.next_readiness_attempt("r", RetryMode::Readiness, 5), 6);
+        assert_eq!(h.service.next_transient_attempt("z", RetryMode::Transient, 5), 6);
+        assert_eq!(h.service.next_readiness_attempt("z", RetryMode::Readiness, 5), 6);
+    }
+
+    #[test]
+    fn cooldowns_hold_until_their_deadline() {
+        assert!(cooling_down(11, 10));
+        assert!(!cooling_down(10, 10));
+        assert!(!cooling_down(9, 10));
+    }
+
+    /// A parked timer task that closes `rx` when it is aborted.
+    fn parked_timer() -> (JoinHandle<()>, tokio::sync::oneshot::Receiver<()>) {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _tx = tx;
+            futures::future::pending::<()>().await
+        });
+        (task, rx)
+    }
+
+    async fn aborted(rx: tokio::sync::oneshot::Receiver<()>) -> bool {
+        tokio::time::timeout(Duration::from_secs(5), rx).await.is_ok_and(|r| r.is_err())
+    }
+
+    #[tokio::test]
+    async fn cancelled_and_cleared_retries_abort_their_timers() {
+        let h = harness();
+        let (task, rx) = parked_timer();
+        h.service.retries.lock().unwrap().insert("a".into(), active_entry(RetryMode::Transient, 1, Some((1, task))));
+        h.service.cancel_completion_retry("a");
+        assert!(aborted(rx).await, "cancelling aborts the timer");
+
+        let (first, first_rx) = parked_timer();
+        let (second, second_rx) = parked_timer();
+        h.service.retries.lock().unwrap().insert("b".into(), active_entry(RetryMode::Transient, 1, Some((2, first))));
+        h.service.retries.lock().unwrap().insert("c".into(), active_entry(RetryMode::Readiness, 1, Some((3, second))));
+        h.service.clear_completion_retries();
+        assert!(h.service.retries.lock().unwrap().is_empty());
+        assert!(aborted(first_rx).await && aborted(second_rx).await, "clearing aborts every timer");
+    }
+
+    #[tokio::test]
+    async fn installing_a_cooldown_replaces_what_is_there() {
+        let h = harness();
+        let now = timba_common::time::now_ms();
+        // A later deadline replaces an earlier one.
+        h.service.install_completion_cooldown("g", None, "t", 4, now + 60_000);
+        h.service.install_completion_cooldown("g", None, "t", 4, now + 120_000);
+        assert_eq!(retry_entry(&h, "g", |e| e.next_eligible_at), Some(now + 120_000));
+
+        // An active retry with a pending timer gives way to the cooldown.
+        let (task, rx) = parked_timer();
+        h.service.retries.lock().unwrap().insert("a".into(), active_entry(RetryMode::Transient, 2, Some((5, task))));
+        h.service.install_completion_cooldown("a", None, "t", 4, now + 60_000);
+        assert_eq!(retry_entry(&h, "a", |e| e.phase), RetryPhase::Cooldown);
+        assert!(aborted(rx).await);
+
+        // A cooldown timer whose token was replaced leaves the cooldown entry alone.
+        h.service.install_completion_cooldown("k", None, "t", 4, timba_common::time::now_ms() + 20);
+        let (other, _other_rx) = parked_timer();
+        let replaced = h.service.retries.lock().unwrap().get_mut("k").unwrap().timer.replace((999, other));
+        // Dropping the old handle detaches the old timer; it keeps running.
+        drop(replaced);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            retry_entry(&h, "k", |e| (e.phase, e.timer.as_ref().map(|(t, _)| *t))),
+            (RetryPhase::Cooldown, Some(999))
+        );
+        h.service.clear_completion_retries();
+    }
+
+    #[tokio::test]
+    async fn the_readiness_cache_is_the_services_own() {
+        let h = harness();
+        let readiness = Readiness { ready: true, game_account: None, evaluated_at: Some(1) };
+        h.service.readiness_cache().lock().unwrap().insert("g".into(), readiness.clone());
+        assert_eq!(h.service.readiness_cache.lock().unwrap().get("g"), Some(&readiness));
+    }
+
+    #[tokio::test]
+    async fn removed_program_event_observers_are_not_called() {
+        let (url, _) = ws_server().await;
+        let mut config = OracleConfig::for_tests();
+        config.solana_ws_endpoint = Some(url);
+        let h = harness_with(config, Keypair::generate(), &["https://a"]);
+        let game = tracked_game(&h);
+        let (kept, removed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let counter = kept.clone();
+        let first = h.service.add_program_event_observer(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let counter = removed.clone();
+        let second = h.service.add_program_event_observer(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_ne!(first, second);
+        h.service.remove_program_event_observer(second);
+        h.service.start_event_listening().await.unwrap();
+        let closed =
+            GameClosedEvent { game_key: game.clone(), timestamp: 1, operator: false, signature: "c".into(), slot: 2 };
+        h.service.program.dispatch(ProgramDispatch::GameClosed(closed)).await;
+        eventually(|| kept.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(removed.load(Ordering::SeqCst), 0);
+        close(&h).await;
+    }
+
+    #[test]
+    fn database_errors_are_logged() {
+        // Runs again in a child process to read the log.
+        if std::env::var_os("TIMBA_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "core::service::tests::database_errors_are_logged", "--nocapture"])
+                .env("TIMBA_CHILD", "1")
+                .env("LOG_LEVEL", "info")
+                .env_remove("LOG_SILENT")
+                .output()
+                .unwrap();
+            let logs =
+                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success(), "{output:?}");
+            assert!(logs.contains("Failed to save: disk full"), "{logs}");
+            assert!(!logs.contains("Saved fine"), "{logs}");
+            return;
+        }
+        log_db_error(Err::<(), _>(anyhow::anyhow!("disk full")), "Failed to save");
+        log_db_error(Ok(()), "Saved fine");
     }
 
     #[tokio::test]
@@ -2954,7 +3154,7 @@ mod tests {
         let result = h.service.complete_game_now(&game).await.unwrap();
         assert!(result.success, "{result:?}");
         // `close()` waits for the failed notification instead of hanging on it.
-        h.service.close().await;
+        close(&h).await;
         assert_eq!(*h.service.active_runs.borrow(), 0);
     }
 

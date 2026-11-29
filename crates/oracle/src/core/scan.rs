@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use tokio::time::Instant;
 
 use futures::future::{BoxFuture, FutureExt};
 use timba_common::shutdown::Shutdown;
@@ -86,8 +86,8 @@ fn aborted(signal: Option<&Shutdown>) -> bool {
 async fn delay(ms: u64, signal: Option<&Shutdown>) {
     match signal {
         Some(signal) => signal.sleep(ms).await,
-        None if ms > 0 => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
-        None => {}
+        // A sleep of 0 ms ends at once.
+        None => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
     }
 }
 
@@ -339,6 +339,15 @@ mod tests {
 
     type Hook = Box<dyn Fn() + Send + Sync>;
 
+    impl ScanLoopRunner {
+        /// The loop under a virtual time limit, so a loop that never ends fails the test.
+        async fn bounded_scan_loop(&self, options: ScanLoopOptions) -> anyhow::Result<ScanLoopSummary> {
+            tokio::time::timeout(Duration::from_secs(7_200), self.run_scan_loop(options))
+                .await
+                .expect("the scan loop ends")
+        }
+    }
+
     #[derive(Default)]
     struct FakeCompletion {
         resolutions: Mutex<Vec<anyhow::Result<ReadinessResolution>>>,
@@ -464,10 +473,10 @@ mod tests {
         assert_eq!(stats.errors, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn loop_stops_when_idle_and_rejects_reentry() {
         let (_dir, _db, _completion, _metrics, runner) = setup(vec![], CompletionResult::default());
-        let summary = runner.run_scan_loop(ScanLoopOptions::default()).await.unwrap();
+        let summary = runner.bounded_scan_loop(ScanLoopOptions::default()).await.unwrap();
         assert_eq!(summary.cycles, 1);
         assert_eq!(summary.last_stats, Some(CompletionStats::default()));
 
@@ -482,12 +491,13 @@ mod tests {
                 if cycle == 3 {
                     trigger.trigger();
                 }
-                true
+                // A loop that ignores the abort ends here instead of hanging the test.
+                cycle < 100
             })),
             signal: Some(signal),
             ..Default::default()
         };
-        let summary = runner.run_scan_loop(options).await.unwrap();
+        let summary = runner.bounded_scan_loop(options).await.unwrap();
         assert_eq!(summary.cycles, 3);
         assert_eq!(*calls.lock().unwrap(), 3);
         assert!(!runner.is_running());
@@ -498,7 +508,8 @@ mod tests {
         let (_dir, _db, _completion, _metrics, runner) = setup(vec![], CompletionResult::default());
         let options = || ScanLoopOptions {
             wait_between_cycles_ms: Some(60_000),
-            should_continue: Some(Arc::new(|_, _| true)),
+            // A loop that never waits ends here instead of hanging the test.
+            should_continue: Some(Arc::new(|_, cycle| cycle < 100)),
             ..Default::default()
         };
         // Cancel the loop while it waits between cycles.
@@ -730,16 +741,16 @@ mod tests {
         assert_eq!(metrics.completion_records().len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_second_loop_is_rejected_while_one_runs() {
         let (_dir, _db, _completion, _metrics, runner) = setup(vec![], CompletionResult::default());
         runner.running.store(true, Ordering::SeqCst);
-        let err = runner.run_scan_loop(ScanLoopOptions::default()).await.unwrap_err();
+        let err = runner.bounded_scan_loop(ScanLoopOptions::default()).await.unwrap_err();
         assert_eq!(err.to_string(), "Scan loop is already running");
         assert!(runner.is_running(), "the running loop is left alone");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cleanup_failures_do_not_stop_the_loop() {
         let (_dir, _db, _completion, _metrics, mut runner) = setup(vec![], CompletionResult::default());
         let hours = Arc::new(Mutex::new(Vec::new()));
@@ -749,14 +760,14 @@ mod tests {
             anyhow::bail!("cleanup failed")
         });
         let summary = runner
-            .run_scan_loop(ScanLoopOptions { cleanup_after_cycle_hours: Some(12), ..Default::default() })
+            .bounded_scan_loop(ScanLoopOptions { cleanup_after_cycle_hours: Some(12), ..Default::default() })
             .await
             .unwrap();
         assert_eq!(summary.cycles, 1);
         assert_eq!(hours.lock().unwrap().clone(), vec![12]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_abort_during_cleanup_ends_the_loop() {
         let (_dir, _db, _completion, _metrics, mut runner) = setup(vec![], CompletionResult::default());
         let signal = Shutdown::new();
@@ -768,11 +779,12 @@ mod tests {
         let continued = Arc::new(Mutex::new(false));
         let flag = continued.clone();
         let summary = runner
-            .run_scan_loop(ScanLoopOptions {
+            .bounded_scan_loop(ScanLoopOptions {
                 cleanup_after_cycle_hours: Some(1),
-                should_continue: Some(Arc::new(move |_, _| {
+                should_continue: Some(Arc::new(move |_, cycle| {
                     *flag.lock().unwrap() = true;
-                    true
+                    // A loop that ignores the abort ends here instead of hanging the test.
+                    cycle < 100
                 })),
                 signal: Some(signal),
                 ..Default::default()
@@ -792,7 +804,8 @@ mod tests {
             looping
                 .run_scan_loop(ScanLoopOptions {
                     wait_between_cycles_ms: Some(60_000),
-                    should_continue: Some(Arc::new(|_, _| true)),
+                    // A loop that never waits ends here instead of hanging the test.
+                    should_continue: Some(Arc::new(|_, cycle| cycle < 100)),
                     ..Default::default()
                 })
                 .await
@@ -805,14 +818,112 @@ mod tests {
         assert_eq!(summary.cycles, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn without_a_continue_hook_the_loop_runs_until_a_cycle_finds_nothing() {
+        let success = CompletionResult { success: true, ..Default::default() };
+        for (resolution, result, expected) in [
+            (Ok(resolved(true)), success, (1, 0, 0)),
+            (Err(anyhow::anyhow!("RPC request failed: boom")), CompletionResult::default(), (0, 1, 0)),
+            (Ok(resolved(false)), CompletionResult::not_ready(), (0, 0, 1)),
+        ] {
+            let (_dir, db, completion, _metrics, runner) = setup(vec![resolution], result);
+            track(&db, "g1", true);
+            // The game leaves the pending list after its first scan, so the second cycle finds nothing.
+            let finished = db.clone();
+            *completion.on_resolve.lock().unwrap() =
+                Some(Box::new(move || finished.mark_game_completed("g1").unwrap()));
+            let summary = runner
+                .bounded_scan_loop(ScanLoopOptions { wait_between_cycles_ms: Some(1_000), ..Default::default() })
+                .await
+                .unwrap();
+            assert_eq!(summary.cycles, 2, "{expected:?}");
+            assert_eq!((summary.total_completed, summary.total_errors, summary.total_not_ready), expected);
+        }
+    }
+
+    #[test]
+    fn scan_results_are_logged_only_when_something_happened() {
+        // Runs again in a child process to read the log.
+        if std::env::var_os("TIMBA_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "core::scan::tests::scan_results_are_logged_only_when_something_happened",
+                    "--nocapture",
+                ])
+                .env("TIMBA_CHILD", "1")
+                .env("LOG_LEVEL", "info")
+                .env_remove("LOG_SILENT")
+                .output()
+                .unwrap();
+            let logs =
+                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(logs.matches("Scan:").count(), 1, "{logs}");
+            assert!(logs.contains("Scan: 2 completed"), "{logs}");
+            // A scan with no pending games logs nothing.
+            assert!(!logs.contains("Scanning"), "{logs}");
+            return;
+        }
+        let success = CompletionResult { success: true, ..Default::default() };
+        let (_dir, _db, _completion, _metrics, runner) = setup(vec![], success);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(runtime.block_on(runner.scan_and_complete_active_games(None)), CompletionStats::default());
+        log_scan_results(&CompletionStats::default());
+        log_scan_results(&CompletionStats { completed: 2, ..Default::default() });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scan_cycles_record_their_duration_in_milliseconds() {
+        let success = CompletionResult { success: true, ..Default::default() };
+        let (_dir, db, _completion, metrics, mut runner) =
+            setup(vec![Err(anyhow::anyhow!("RPC request failed: boom"))], success);
+        runner.options.inter_game_delay_ms = 1_500;
+        track(&db, "g1", true);
+        let stats = runner.scan_and_complete_active_games(None).await;
+        assert_eq!(stats.errors, 1);
+        // The failed game waits the delay, and the paused clock moves exactly that far.
+        assert_eq!(metrics.scan_cycles()[0].duration_ms, 1_500.0);
+    }
+
+    /// Virtual time of a two-cycle loop that waits only for pending work.
+    async fn pending_only_loop_time(games: &[&str], resolutions: Vec<anyhow::Result<ReadinessResolution>>) -> u64 {
+        let success = CompletionResult { success: true, ..Default::default() };
+        let (_dir, db, _completion, _metrics, runner) = setup(resolutions, success);
+        for game in games {
+            track(&db, game, true);
+        }
+        let started = tokio::time::Instant::now();
+        let summary = runner
+            .bounded_scan_loop(ScanLoopOptions {
+                wait_between_cycles_ms: Some(1_000),
+                wait_for_pending_only: true,
+                should_continue: Some(Arc::new(|_, cycle| cycle < 2)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(summary.cycles, 2);
+        started.elapsed().as_millis() as u64
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_pending_work_only_still_waits_after_errors_alone() {
+        let failure = || Err(anyhow::anyhow!("RPC request failed: boom"));
+        assert_eq!(pending_only_loop_time(&["g1"], vec![failure(), failure()]).await, 1_000, "only errors");
+        let mixed = vec![Ok(resolved(true)), failure(), Ok(resolved(true)), failure()];
+        assert_eq!(pending_only_loop_time(&["g1", "g2"], mixed).await, 0, "errors next to a completion");
+        assert_eq!(pending_only_loop_time(&[], vec![]).await, 0, "nothing found");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn waiting_for_pending_work_only_skips_the_cycle_delay() {
         let success = CompletionResult { success: true, ..Default::default() };
         // Without a continue hook the loop ends after the cycle that found work.
         let (_dir, db, completion, _metrics, runner) = setup(vec![Ok(resolved(true))], success.clone());
         track(&db, "g1", true);
         let summary = runner
-            .run_scan_loop(ScanLoopOptions {
+            .bounded_scan_loop(ScanLoopOptions {
                 wait_between_cycles_ms: Some(3_600_000),
                 wait_for_pending_only: true,
                 ..Default::default()
@@ -825,8 +936,9 @@ mod tests {
         // With one, the hook decides and the loop goes straight into the next cycle.
         let (_dir, db, _completion, _metrics, runner) = setup((0..2).map(|_| Ok(resolved(true))).collect(), success);
         track(&db, "g1", true);
+        let started = tokio::time::Instant::now();
         let summary = runner
-            .run_scan_loop(ScanLoopOptions {
+            .bounded_scan_loop(ScanLoopOptions {
                 wait_between_cycles_ms: Some(3_600_000),
                 wait_for_pending_only: true,
                 should_continue: Some(Arc::new(|_, cycle| cycle < 2)),
@@ -835,5 +947,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(summary.cycles, 2);
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO, "no wait between the cycles");
     }
 }

@@ -328,6 +328,14 @@ mod tests {
         );
         assert!(events.membership.is_empty(), "fee withdrawals and unknown events are ignored");
         assert!(!events.is_empty());
+        // One kind of event is enough.
+        for single in [
+            IndexedEvents { initialized: events.initialized.clone(), ..Default::default() },
+            IndexedEvents { completed: events.completed.clone(), ..Default::default() },
+            IndexedEvents { closed: events.closed.clone(), ..Default::default() },
+        ] {
+            assert!(!single.is_empty());
+        }
 
         let mut merged = IndexedEvents::default();
         assert!(merged.is_empty());

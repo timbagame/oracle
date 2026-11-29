@@ -1,3 +1,9 @@
 # cargo-mutants settings, used by scripts/mutants.sh.
 # Build and test with the lock file, as CI does.
 additional_cargo_args = ["--locked"]
+
+exclude_re = [
+    # After the reset statement, a game that it changed is pending with zero attempts,
+    # so the state check in the fallback also returns Ok. The row count only skips a read.
+    "replace > with < in OracleDatabase::reset_completion_attempts$",
+]

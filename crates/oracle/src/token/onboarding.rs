@@ -103,6 +103,11 @@ mod tests {
         assert_eq!(decode_mint_decimals(&mint, &mint_account(6, 1)).unwrap(), 6);
         assert!(decode_mint_decimals(&mint, &mint_account(6, 0)).is_err());
         assert!(decode_mint_decimals(&mint, &mint_account(16, 1)).is_err());
+        let foreign = AccountInfo { owner: Address::new([8; 32]), ..mint_account(6, 1) };
+        assert!(decode_mint_decimals(&mint, &foreign).is_err(), "another program owns it");
+        let mut extended = mint_account(6, 1);
+        extended.data.resize(165, 0);
+        assert!(decode_mint_decimals(&mint, &extended).is_err(), "not the legacy mint size");
 
         let owner = Address::new([9; 32]);
         let mut data = vec![0u8; LEGACY_TOKEN_ACCOUNT_SIZE];

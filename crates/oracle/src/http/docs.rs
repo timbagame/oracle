@@ -32,9 +32,8 @@ pub fn generate_documentation_html(routes: &[RouteDocumentation]) -> String {
         .iter()
         .map(|route| {
             let method = route.method.as_str();
-            let method_class: String =
-                method.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
-            let method_class = if method_class.is_empty() { "custom".to_string() } else { method_class };
+            // `HttpMethod` names are plain ASCII words, so the lower-case name is a safe class.
+            let method_class = method.to_lowercase();
             let request_example = route
                 .request_example
                 .map(|example| format!("<br><strong>Body:</strong> <code>{}</code>", escape_html(example)))

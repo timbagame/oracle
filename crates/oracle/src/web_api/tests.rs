@@ -300,6 +300,8 @@ async fn token_config_serves_fresh_then_stale_while_revalidating_then_refreshes(
     let after_first = reads();
     assert!(after_first > 0);
     harness.get("/web/config").await;
+    // Give a background refresh time to run, so a fresh value that started one fails here.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert_eq!(reads(), after_first);
 
     harness.advance(6_000);

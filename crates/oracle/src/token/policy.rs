@@ -225,6 +225,9 @@ mod tests {
         let err = compute_minimum_amount_raw(1e200, 6).unwrap_err();
         assert_eq!(err, "token USD price exponent is invalid");
         assert_eq!(compute_minimum_amount_raw(1e-200, 6).unwrap_err(), "token USD price exponent is invalid");
+        // Exponents up to 100 are allowed.
+        assert_eq!(compute_minimum_amount_raw(1e100, 0).unwrap(), 1);
+        assert_eq!(compute_minimum_amount_raw(1e101, 0).unwrap_err(), "token USD price exponent is invalid");
         assert_eq!(compute_minimum_amount_raw(1e-30, 15).unwrap_err(), "dynamic minimum amount exceeds u64");
         assert_eq!(accepted_minimum_amount_raw(0).unwrap_err(), "recommended minimum must be positive");
     }
