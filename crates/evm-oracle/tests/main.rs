@@ -172,7 +172,12 @@ async fn refuses_to_start_when_the_operator_does_not_own_the_proxy() {
     chain.state().owner = creator();
     let url = rpc_endpoint(chain).await;
     let deployment = deployment(vec![url], &operator_key());
-    let error = app::run(Some(deployment.config_file.clone()), Shutdown::new()).await.unwrap_err();
+    // If the check passes by mistake, the oracle runs until shutdown, so the test must not wait for it.
+    let error =
+        tokio::time::timeout(Duration::from_secs(10), app::run(Some(deployment.config_file.clone()), Shutdown::new()))
+            .await
+            .expect("the oracle refuses to start")
+            .unwrap_err();
     assert_eq!(error.to_string(), "EVM operator does not own configured proxy");
 }
 

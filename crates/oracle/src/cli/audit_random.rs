@@ -745,7 +745,12 @@ mod tests {
             }
         };
         let options = CliOptions { once: false, listen: true, write_db: true, ..options(Some(&game)) };
-        let (output, ()) = tokio::join!(audit_output(&h, options, ""), events);
+        // A broken audit must fail here, not wait forever for its listeners.
+        let (output, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(audit_output(&h, options, ""), events)
+        })
+        .await
+        .expect("the audit ends after the completion event");
         let output = output.unwrap();
         let last = output.rsplit("\x1Bc").next().unwrap();
         assert!(
@@ -796,7 +801,12 @@ mod tests {
             }
         };
         let options = CliOptions { once: false, listen: true, ..options(Some(&game)) };
-        let (output, ()) = tokio::join!(audit_output(&h, options, ""), events);
+        // A broken audit must fail here, not wait forever for its listeners.
+        let (output, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(audit_output(&h, options, ""), events)
+        })
+        .await
+        .expect("the audit ends after the completion event");
         let output = output.unwrap();
         let last = output.rsplit("\x1Bc").next().unwrap();
         assert!(last.contains("Last joiner: alice (ticketIndex=0"), "{last}");
