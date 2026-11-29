@@ -790,17 +790,29 @@ mod tests {
                 }
                 program.dispatch(membership(MembershipKind::Joined, &game, "alice", 0)).await;
                 assert!(db.get_game_players(&game).is_empty(), "read-only without --write-db");
+                let closed = |game_key: &str, slot| {
+                    ProgramDispatch::GameClosed(GameClosedEvent {
+                        game_key: game_key.into(),
+                        timestamp: 2,
+                        operator: false,
+                        signature: "c".into(),
+                        slot,
+                    })
+                };
+                program.dispatch(closed(&game, 130)).await;
+                // Events for another game change nothing.
                 let completed = GameCompletedEvent {
-                    game_key: game.clone(),
-                    winner: "alice".into(),
+                    game_key: "other-game".into(),
+                    winner: "bob".into(),
                     tickets_count: 1,
                     winner_amount: 1,
                     fee_amount: 0,
                     timestamp: 3,
                     signature: "d".into(),
-                    slot: 140,
+                    slot: 150,
                 };
                 program.dispatch(ProgramDispatch::GameCompleted(completed)).await;
+                program.dispatch(closed("other-game", 160)).await;
             }
         };
         let options = CliOptions { once: false, listen: true, ..options(Some(&game)) };
@@ -813,6 +825,7 @@ mod tests {
         let output = output.unwrap();
         let last = output.rsplit("\x1Bc").next().unwrap();
         assert!(last.contains("Last joiner: alice (ticketIndex=0"), "{last}");
+        assert!(last.contains("Status: closed | CompletedAt: ") && last.contains(" | CompletedSlot: 130\n"), "{last}");
     }
 
     #[test]
@@ -824,6 +837,7 @@ mod tests {
         let options = parse_args(&args(&["--no-listen", "--write-db", "--with-block-time", "--db-refresh"])).unwrap();
         assert!(!options.listen && options.write_db && options.with_block_time && options.refresh_from_db_each_tick);
         assert!(!parse_args(&args(&["--db-refresh", "--no-db-refresh"])).unwrap().refresh_from_db_each_tick);
+        assert_eq!(parse_args(&args(&["--interval", "100"])).unwrap().interval_ms, 100, "the minimum is allowed");
         assert_eq!(
             parse_args(&args(&["--interval", "5"])).unwrap_err().to_string(),
             "--interval must be a number >= 100 (ms)"
@@ -833,6 +847,30 @@ mod tests {
         assert_eq!(parse_args(&args(&["--game", "A", "B"])).unwrap().game_address.as_deref(), Some("A"));
         // Empty arguments (an unset shell variable, say) are ignored.
         assert_eq!(parse_args(&args(&["", "GAME", ""])).unwrap().game_address.as_deref(), Some("GAME"));
+    }
+
+    #[test]
+    fn only_positive_unix_seconds_are_shown_as_dates() {
+        assert_eq!(format_unix_seconds(Some(1)), "1970-01-01T00:00:01.000Z");
+        for unknown in [None, Some(0), Some(-1)] {
+            assert_eq!(format_unix_seconds(unknown), "n/a", "{unknown:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_game_with_a_used_secret_is_shown_as_completed() {
+        let h = harness();
+        let game = h.service.generate_game_secrets(None).unwrap().game_address;
+        h.service.db().finalize_completed_game(&game).unwrap();
+        let value = account_value(&game_account(0, 10, 2, 1_700_000_000, 600));
+        h.transport.on(move |_, method, _| match method {
+            "getSlot" => Some(Ok(json!(100))),
+            "getAccountInfo" => Some(Ok(value.clone())),
+            _ => None,
+        });
+        let output = audit_output(&h, options(Some(&game)), "").await.unwrap();
+        assert!(output.contains(&format!("\x1BcGame: {game}\nStatus: completed\n")), "{output}");
+        assert!(output.contains("Completed. Exiting..."), "{output}");
     }
 
     #[test]
