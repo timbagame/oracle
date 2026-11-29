@@ -1553,6 +1553,10 @@ mod tests {
         h.service.db.mark_game_completed(&completed).unwrap();
         assert_eq!(h.service.requeue_game(&completed), Ok(()));
         assert_eq!(h.service.db.get_game_status(&completed).as_deref(), Some("pending"));
+        let cancelled = tracked_game(&h);
+        h.service.db.mark_game_closed(&cancelled).unwrap();
+        assert_eq!(h.service.requeue_game(&cancelled), Ok(()));
+        assert_eq!(h.service.db.get_game_status(&cancelled).as_deref(), Some("pending"));
     }
 
     #[tokio::test]
@@ -2611,7 +2615,11 @@ mod tests {
                 wait_between_cycles_ms: Some(0),
                 wait_for_pending_only: false,
                 cleanup_after_cycle_hours: Some(24),
-                should_continue: Some(Arc::new(|_, _| false)),
+                // The loop stops at the first no, so it never asks again.
+                should_continue: Some(Arc::new(|_, cycle| {
+                    assert_eq!(cycle, 1, "the loop went on after a no");
+                    false
+                })),
                 signal: None,
             })
             .await

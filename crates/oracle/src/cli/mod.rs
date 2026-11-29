@@ -451,11 +451,15 @@ mod tests {
         assert!(text.ends_with("Completed: 3, Not Ready: 0, Errors: 1\n"), "{text}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn manual_shutdown_cleans_up_once_nothing_is_pending() {
         let h = harness();
         let mut out = Vec::new();
-        drain(&h.service, 0, &mut out).await.unwrap();
+        // Each extra cycle waits 1 s, so a drain that never stops reaches the bound.
+        tokio::time::timeout(std::time::Duration::from_secs(60), drain(&h.service, 1_000, &mut out))
+            .await
+            .expect("the drain ends")
+            .unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("🛑 Timba Oracle Manual Shutdown\n"), "{text}");
         assert!(
@@ -488,16 +492,20 @@ mod tests {
         let h = harness();
         let mut failures = 0;
         // Break the output after every possible number of writes, up to a complete run.
-        for allowed in 0.. {
+        // A complete run has far fewer than 100 writes.
+        for allowed in 0..100 {
             match drain(&h.service, 0, &mut BrokenPipe { allowed }).await {
-                Ok(()) => break,
+                Ok(()) => {
+                    assert!(failures > 10, "every write is checked: {failures}");
+                    return;
+                }
                 Err(err) => {
                     assert_eq!(err.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::BrokenPipe);
                     failures += 1;
                 }
             }
         }
-        assert!(failures > 10, "every write is checked: {failures}");
+        panic!("the drain did not end after {failures} broken outputs");
     }
 
     async fn health_server(status: StatusCode) -> u16 {
