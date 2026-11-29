@@ -16,7 +16,8 @@ pub fn read_protected_secret(file_path: &str, label: &str) -> Result<String, Str
     let resolved = resolve_path(file_path);
     let meta = std::fs::symlink_metadata(&resolved)
         .map_err(|e| format!("ENOENT: {label} could not be read ({}): {e}", resolved.display()))?;
-    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+    // `symlink_metadata` does not follow links, so a symlink is not a file here.
+    if !meta.file_type().is_file() {
         return Err(format!("{label} must be a regular file, not a symlink"));
     }
     if meta.len() == 0 || meta.len() > 4096 {
@@ -64,6 +65,20 @@ mod tests {
             std::fs::write(&file, "x".repeat(size)).unwrap();
             assert_eq!(read_protected_secret(path, "T").unwrap_err(), "T has an invalid size");
         }
+        std::fs::write(&file, "x".repeat(4096)).unwrap();
+        assert_eq!(read_protected_secret(path, "T").unwrap(), "x".repeat(4096));
+    }
+
+    #[test]
+    fn rejects_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("token");
+        std::fs::create_dir(&secret).unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            read_protected_secret(secret.to_str().unwrap(), "T").unwrap_err(),
+            "T must be a regular file, not a symlink"
+        );
     }
 
     #[test]

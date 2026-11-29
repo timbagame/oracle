@@ -97,6 +97,19 @@ mod tests {
     }
 
     #[test]
+    fn infinity_is_an_invalid_number_not_a_fraction() {
+        if std::env::var_os("TIMBA_CHILD").is_some() {
+            assert_eq!(parse_integer(Some("Infinity"), 5, None, None, "K"), 5);
+            return;
+        }
+        let output = crate::log::tests::run_child("env::tests::infinity_is_an_invalid_number_not_a_fraction");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{output:?}");
+        assert!(stderr.contains("Ignoring invalid numeric value 'Infinity' for K; using 5."), "{stderr}");
+        assert!(!stderr.contains("must be an integer"), "{stderr}");
+    }
+
+    #[test]
     fn trims_like_javascript() {
         // Bun: "\ufeff\u0085\u00a0\u3000x\u2028\n".trim() === "x", while U+200B stays.
         assert_eq!(js_trim("\u{feff}\u{85}\u{a0}\u{3000}x\u{2028}\n"), "x");
