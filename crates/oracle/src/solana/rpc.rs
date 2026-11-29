@@ -145,6 +145,15 @@ pub fn submission_url(endpoint: &str, rebate: Option<&str>) -> String {
     url.to_string()
 }
 
+/// The URL for one request: only `sendTransaction` carries the rebate address.
+fn request_url(endpoint: &str, method: &str, rebate: Option<&str>) -> String {
+    if method == "sendTransaction" {
+        submission_url(endpoint, rebate)
+    } else {
+        endpoint.to_string()
+    }
+}
+
 pub struct HttpTransport {
     client: reqwest::Client,
     rebate_address: Option<String>,
@@ -169,11 +178,7 @@ impl HttpTransport {
 impl RpcTransport for HttpTransport {
     fn send<'a>(&'a self, endpoint: &'a str, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value, RpcError>> {
         Box::pin(async move {
-            let url = if method == "sendTransaction" {
-                submission_url(endpoint, self.rebate_address.as_deref())
-            } else {
-                endpoint.to_string()
-            };
+            let url = request_url(endpoint, method, self.rebate_address.as_deref());
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
             let response = self.client.post(&url).json(&body).send().await.map_err(transport_error)?;
@@ -373,6 +378,23 @@ mod tests {
         assert!(RpcError::transport("error sending request").is_retryable());
         assert!(!RpcError::json_rpc(-32602, "Invalid params").is_retryable());
         assert!(RpcError::json_rpc(-32603, "upstream timed out").is_retryable());
+    }
+
+    #[test]
+    fn rebates_apply_only_to_submissions() {
+        let helius = "https://mainnet.helius-rpc.com/?api-key=x";
+        assert_eq!(request_url(helius, "sendTransaction", Some("R")), submission_url(helius, Some("R")));
+        assert_eq!(request_url(helius, "getSlot", Some("R")), helius);
+    }
+
+    #[test]
+    fn only_confirmed_and_finalized_statuses_count() {
+        let status =
+            |level: Option<&str>| SignatureStatus { slot: 1, err: None, confirmation_status: level.map(String::from) };
+        assert!(status(Some("confirmed")).is_confirmed());
+        assert!(status(Some("finalized")).is_confirmed());
+        assert!(!status(Some("processed")).is_confirmed());
+        assert!(!status(None).is_confirmed());
     }
 
     #[test]

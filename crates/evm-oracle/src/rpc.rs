@@ -747,7 +747,8 @@ mod tests {
             assert_eq!((wrapped.signature, wrapped.init), (inner.clone(), Some(init)));
             assert_eq!(wrapped.authorization.authority(), Some(account().address()));
             let plain = unwrap(&hex(&fixture["plain"])).unwrap();
-            assert_eq!((plain.signature, plain.init), (inner, None));
+            assert_eq!((plain.signature, plain.init), (inner.clone(), None));
+            assert!(unwrap(&inner).is_none(), "a signature without the magic suffix is not wrapped");
         }
 
         #[tokio::test]
