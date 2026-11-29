@@ -142,10 +142,8 @@ fn serialize_lifecycle(game: &Row) -> Row {
     );
     out.insert("createdAt".into(), created_at.clone());
     out.insert("timeout".into(), timeout.clone());
-    out.insert(
-        "expiresAt".into(),
-        if created_at.is_null() || timeout.is_null() { Value::Null } else { add(&created_at, &timeout) },
-    );
+    // A missing time makes the sum NaN, which `add` writes as null.
+    out.insert("expiresAt".into(), add(&created_at, &timeout));
     out.insert("winner".into(), field(game, "winner"));
     out.insert("winnerAmount".into(), field(game, "winner_amount"));
     out.insert("feeAmount".into(), field(game, "fee_amount"));
@@ -473,6 +471,9 @@ mod tests {
         assert_eq!(add(&json!(1_000), &json!(3_600)), json!(4_600));
         // Past the 64-bit range the sum is a float, like in JavaScript.
         assert_eq!(add(&json!(i64::MAX), &json!(1)), json!(9_223_372_036_854_775_808u64 as f64));
+        assert_eq!(add(&json!(i64::MAX), &json!(i64::MAX)), json!(i64::MAX as f64 * 2.0));
+        // Inside the 64-bit range integer sums stay exact, also past 2^53.
+        assert_eq!(add(&json!(1_i64 << 53), &json!(1)), json!((1_i64 << 53) + 1));
         // Any non-integer operand makes it a float addition.
         assert_eq!(add(&json!(1.5), &json!(2)), json!(3.5));
         assert_eq!(add(&json!(2), &json!(0.25)), json!(2.25));

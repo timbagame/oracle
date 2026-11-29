@@ -1191,6 +1191,13 @@ mod tests {
     }
 
     #[test]
+    fn falls_back_for_missing_and_null_values() {
+        assert_eq!(or(None, Value::from(0)), Value::from(0));
+        assert_eq!(or(Some(Value::Null), Value::from(0)), Value::from(0));
+        assert_eq!(or(Some(Value::from(5)), Value::from(0)), Value::from(5));
+    }
+
+    #[test]
     fn a_zero_leaderboard_ttl_caches_nothing() {
         let options = IndexerDatabaseOptions { leaderboard_cache_ttl_ms: Some(0), ..Default::default() };
         let db = IndexerDatabase::open_with_options(":memory:", options).unwrap();

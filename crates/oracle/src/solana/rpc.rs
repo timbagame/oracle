@@ -365,6 +365,9 @@ mod tests {
     #[test]
     fn retryable_classification() {
         assert!(RpcError::http(429, "Too Many Requests", None).is_rate_limit());
+        // Some providers report a rate limit only in the message.
+        assert!(RpcError::json_rpc(-32005, "upstream answered 429").is_rate_limit());
+        assert!(!RpcError::json_rpc(-32005, "request 4290 failed").is_rate_limit());
         assert!(RpcError::http(503, "Service Unavailable", None).is_retryable());
         assert!(!RpcError::http(400, "Bad Request", None).is_retryable());
         assert!(RpcError::transport("error sending request").is_retryable());

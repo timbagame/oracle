@@ -123,4 +123,16 @@ mod tests {
             "1 completed, 2 errors, 3 not ready"
         );
     }
+
+    #[test]
+    fn stats_are_empty_only_without_counts() {
+        assert!(CompletionStats::default().is_empty());
+        for stats in [
+            CompletionStats { completed: 1, ..Default::default() },
+            CompletionStats { errors: 1, ..Default::default() },
+            CompletionStats { not_ready: 1, ..Default::default() },
+        ] {
+            assert!(!stats.is_empty(), "{stats:?}");
+        }
+    }
 }

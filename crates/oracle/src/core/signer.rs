@@ -153,7 +153,8 @@ pub async fn sign_game_transaction_with_policy(
     if initialize.accounts.len() != create_game_account_count(version) || initialize.data.is_empty() {
         return Err(policy("Invalid initialize-game account list"));
     }
-    if initialize.data.len() < 8 || initialize.data[..8] != discriminators::create_game(version) {
+    // `CreateGameArgs::decode` takes either version's discriminator, so check this version's here.
+    if !initialize.data.starts_with(&discriminators::create_game(version)) {
         return Err(policy("Invalid game instruction data"));
     }
     let initialize_data =
@@ -312,7 +313,7 @@ fn validate_creator_join(join: &Instruction, v: &JoinExpectations) -> Result<(),
     if join.accounts.len() != join_game_account_count(v.version) || join.data.is_empty() {
         return Err(policy("Invalid creator join instruction"));
     }
-    if join.data.len() < 8 || join.data[..8] != discriminators::JOIN_GAME {
+    if !join.data.starts_with(&discriminators::JOIN_GAME) {
         return Err(policy("Invalid creator join instruction"));
     }
     let legacy = v.version == ContractVersion::V0_2_0;
@@ -531,9 +532,16 @@ mod tests {
         let mut foreign = init.clone();
         foreign.data[..8].copy_from_slice(&discriminators::JOIN_GAME);
         add("foreign discriminator", s.tx(&[foreign], true), Some("Invalid game instruction data"), false);
+        let mut other_version = init.clone();
+        let other = if legacy { ContractVersion::V0_3_0 } else { ContractVersion::V0_2_0 };
+        other_version.data[..8].copy_from_slice(&discriminators::create_game(other));
+        add("other version discriminator", s.tx(&[other_version], true), Some("Invalid game instruction data"), false);
         let mut short_data = init.clone();
         short_data.data.truncate(20);
         add("short data", s.tx(&[short_data], true), Some("Invalid game instruction data"), false);
+        let mut no_discriminator = init.clone();
+        no_discriminator.data.truncate(5);
+        add("no discriminator", s.tx(&[no_discriminator], true), Some("Invalid game instruction data"), false);
         let mut writable_operator = init.clone();
         writable_operator.accounts[3].writable = true;
         add("writable operator", s.tx(&[writable_operator], true), Some("Invalid oracle operator account"), false);
@@ -543,7 +551,6 @@ mod tests {
             Some("Invalid game vault account"),
             false,
         );
-        let other = if legacy { ContractVersion::V0_3_0 } else { ContractVersion::V0_2_0 };
         let other = Scenario::new(other, Options::default());
         add(
             "version mismatch",
@@ -555,6 +562,14 @@ mod tests {
         let mut short_join = join.clone();
         short_join.accounts.pop();
         add("bad join count", s.tx(&[init.clone(), short_join], true), Some("Invalid creator join instruction"), true);
+        let mut short_join_data = join.clone();
+        short_join_data.data.truncate(5);
+        add(
+            "join without a discriminator",
+            s.tx(&[init.clone(), short_join_data], true),
+            Some("Invalid creator join instruction"),
+            true,
+        );
         let mut foreign_join = join.clone();
         foreign_join.data = init.data[..8].to_vec();
         add(

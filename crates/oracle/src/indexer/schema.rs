@@ -68,6 +68,10 @@ mod tests {
         assert_eq!(js_number(&json!(true)), json!(1));
         assert_eq!(js_number(&json!(false)), json!(0));
         assert_eq!(js_number(&json!(u64::MAX)), json!(u64::MAX));
+        // A whole real becomes an integer, as SQLite REAL values are read.
+        assert!(js_number(&json!(2.0)).is_i64());
+        // Integers print exactly, also past 2^53.
+        assert_eq!(js_string(&json!(9_007_199_254_740_993_i64)), json!("9007199254740993"));
         assert_eq!(js_number(&json!("abc")), json!("NaN"));
         assert_eq!(js_number(&json!("Infinity")), json!("NaN"));
         assert_eq!(js_number(&json!([1])), json!("NaN"));

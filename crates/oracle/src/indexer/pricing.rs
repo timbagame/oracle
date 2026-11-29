@@ -285,6 +285,9 @@ mod tests {
     async fn the_shared_instance_serves_only_cached_prices_without_a_key() {
         assert!(Arc::ptr_eq(&TokenUsdPrices::global(), &TokenUsdPrices::global()));
         assert!(get_token_usd_prices(&[mint(99)], None).await.is_empty());
+        let cached = CachedPrice { price: Some(2.5), expires_at: i64::MAX };
+        TokenUsdPrices::global().cache.lock().unwrap().insert(mint(98), cached);
+        assert_eq!(get_token_usd_prices(&[mint(98)], None).await.get(&mint(98)), Some(&2.5));
         assert!(TokenUsdPrices::default().get(&[mint(99)], Some("")).await.is_empty());
     }
 
