@@ -482,7 +482,8 @@ mod tests {
                 if cycle == 3 {
                     trigger.trigger();
                 }
-                true
+                // A loop that ignores the abort ends here instead of hanging the test.
+                cycle < 100
             })),
             signal: Some(signal),
             ..Default::default()
@@ -498,7 +499,8 @@ mod tests {
         let (_dir, _db, _completion, _metrics, runner) = setup(vec![], CompletionResult::default());
         let options = || ScanLoopOptions {
             wait_between_cycles_ms: Some(60_000),
-            should_continue: Some(Arc::new(|_, _| true)),
+            // A loop that never waits ends here instead of hanging the test.
+            should_continue: Some(Arc::new(|_, cycle| cycle < 100)),
             ..Default::default()
         };
         // Cancel the loop while it waits between cycles.
@@ -770,9 +772,10 @@ mod tests {
         let summary = runner
             .run_scan_loop(ScanLoopOptions {
                 cleanup_after_cycle_hours: Some(1),
-                should_continue: Some(Arc::new(move |_, _| {
+                should_continue: Some(Arc::new(move |_, cycle| {
                     *flag.lock().unwrap() = true;
-                    true
+                    // A loop that ignores the abort ends here instead of hanging the test.
+                    cycle < 100
                 })),
                 signal: Some(signal),
                 ..Default::default()
@@ -792,7 +795,8 @@ mod tests {
             looping
                 .run_scan_loop(ScanLoopOptions {
                     wait_between_cycles_ms: Some(60_000),
-                    should_continue: Some(Arc::new(|_, _| true)),
+                    // A loop that never waits ends here instead of hanging the test.
+                    should_continue: Some(Arc::new(|_, cycle| cycle < 100)),
                     ..Default::default()
                 })
                 .await
@@ -803,6 +807,29 @@ mod tests {
         assert!(!runner.is_running());
         let summary = task.await.unwrap().unwrap();
         assert_eq!(summary.cycles, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_continue_hook_the_loop_runs_until_a_cycle_finds_nothing() {
+        let success = CompletionResult { success: true, ..Default::default() };
+        for (resolution, result, expected) in [
+            (Ok(resolved(true)), success, (1, 0, 0)),
+            (Err(anyhow::anyhow!("RPC request failed: boom")), CompletionResult::default(), (0, 1, 0)),
+            (Ok(resolved(false)), CompletionResult::not_ready(), (0, 0, 1)),
+        ] {
+            let (_dir, db, completion, _metrics, runner) = setup(vec![resolution], result);
+            track(&db, "g1", true);
+            // The game leaves the pending list after its first scan, so the second cycle finds nothing.
+            let finished = db.clone();
+            *completion.on_resolve.lock().unwrap() =
+                Some(Box::new(move || finished.mark_game_completed("g1").unwrap()));
+            let summary = runner
+                .run_scan_loop(ScanLoopOptions { wait_between_cycles_ms: Some(1_000), ..Default::default() })
+                .await
+                .unwrap();
+            assert_eq!(summary.cycles, 2, "{expected:?}");
+            assert_eq!((summary.total_completed, summary.total_errors, summary.total_not_ready), expected);
+        }
     }
 
     #[tokio::test]
