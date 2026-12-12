@@ -1284,7 +1284,9 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
+    // Paused clock: the retry stays valid, so if it is never seen as confirmed, the test
+    // reaches the 60 second confirmation limit at once instead of polling for it.
+    #[tokio::test(start_paused = true)]
     async fn completions_bid_the_estimated_priority_fee_and_raise_it_on_retry() {
         // Regression: completions went out without a priority fee and about half were dropped.
         let h = harness(None);

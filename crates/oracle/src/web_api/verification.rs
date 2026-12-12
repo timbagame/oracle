@@ -414,7 +414,7 @@ mod tests {
             &address(GAME_KEY),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("Incomplete"));
+        assert_eq!(error.to_string(), "Incomplete join history");
         let error = replay_participants(&[ProgramEvent::PlayerRefunded(membership())], &address(GAME_KEY)).unwrap_err();
         assert_eq!(error.to_string(), "Incomplete refund history");
         let error = replay_participants(
@@ -658,13 +658,13 @@ mod tests {
         let missing = history_fixture();
         missing.transactions.lock().unwrap().remove(&missing.init_sig);
         let error = verify_game_transaction(&missing.rpc, &PROGRAM_ID, &missing.complete_sig).await.unwrap_err();
-        assert!(error.to_string().contains("Incomplete"), "{error}");
+        assert_eq!(error.to_string(), "Incomplete transaction history");
 
         let failed = history_fixture();
         failed.transactions.lock().unwrap().get_mut(&failed.complete_sig).unwrap()["meta"]["err"] =
             json!("synthetic failure");
         let error = verify_game_transaction(&failed.rpc, &PROGRAM_ID, &failed.complete_sig).await.unwrap_err();
-        assert!(error.to_string().contains("Finalized"), "{error}");
+        assert_eq!(error.to_string(), "Finalized transaction unavailable");
     }
 
     #[tokio::test]
@@ -809,8 +809,12 @@ mod tests {
         edit_event(&more, &more.complete_sig, |data| data[72..76].copy_from_slice(&2u32.to_le_bytes()));
         let error = verify_game_transaction(&more.rpc, &PROGRAM_ID, &more.complete_sig).await.unwrap_err();
         assert_eq!(error.to_string(), "Ticket count mismatch");
+    }
 
-        // Nobody joined and the completion event claims no ticket: there is no winner to check.
+    #[tokio::test]
+    async fn refuses_a_completion_of_a_game_without_players() {
+        // Nobody joined and the completion event claims no ticket: the counts agree, but
+        // there is no winner to check.
         let none = history_fixture();
         edit_event(&none, &none.join_sig, |data| data[8..40].copy_from_slice(&[9; 32]));
         edit_event(&none, &none.complete_sig, |data| data[72..76].copy_from_slice(&0u32.to_le_bytes()));
@@ -818,6 +822,18 @@ mod tests {
         assert_eq!(error.to_string(), "Ticket count mismatch");
     }
 
+    #[tokio::test]
+    async fn refuses_a_completion_that_pays_someone_other_than_the_drawn_participant() {
+        // The submitted index is the drawn one, but the event names a winner who holds no ticket.
+        let fixture = history_fixture();
+        edit_event(&fixture, &fixture.complete_sig, |data| data[40..72].copy_from_slice(&address(OTHER).0));
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Winner mismatch");
+    }
+
+    // The oracle sends completions with no other program instruction, so this layout does not
+    // occur in its own transactions. It is the one history where "this transaction" and "the
+    // completion event" are different conditions.
     #[tokio::test]
     async fn counts_a_join_in_the_completion_transaction_before_the_completion_event() {
         let fixture = history_fixture();

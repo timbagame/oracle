@@ -236,6 +236,15 @@ mod authorize {
     }
 
     #[tokio::test]
+    async fn accepts_a_giveaway_that_needs_only_one_player() {
+        let fake = setup();
+        // A coinflip needs two players (see above); the other game type starts with one.
+        let input = creation_intent(&fake, json!({ "gameType": 1, "minPlayers": 1 }));
+        let result = fake.service.authorize(&input).await.unwrap();
+        assert_eq!((&result.request["gameType"], &result.request["minPlayers"]), (&json!(1), &json!(1)));
+    }
+
+    #[tokio::test]
     async fn rejects_tokens_without_an_oracle_policy() {
         let fake = setup();
         let input = creation_intent(&fake, json!({ "token": "0x3333333333333333333333333333333333333333" }));

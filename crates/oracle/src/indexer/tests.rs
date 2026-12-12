@@ -1237,6 +1237,21 @@ fn surfaces_job_cursor_and_verified_game_write_failures() {
 }
 
 #[test]
+fn doubles_the_backoff_with_each_attempt_to_the_millisecond() {
+    let now: ManualClock = Arc::new(AtomicI64::new(1_000_000));
+    let db = jobs_db(&now);
+    db.queue_verification("sig-a").unwrap();
+    now.fetch_add(60_000, Ordering::SeqCst);
+    for attempts in 0..=10 {
+        db.retry_verification_job("sig-a", attempts).unwrap();
+        now.fetch_add((60_000 << attempts) - 1, Ordering::SeqCst);
+        assert_eq!(db.next_verification_job().unwrap(), None, "attempt {attempts}");
+        now.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(db.next_verification_job().unwrap(), job("sig-a", attempts + 1), "attempt {attempts}");
+    }
+}
+
+#[test]
 fn backs_off_retries_with_negative_attempts_by_a_fraction_of_a_minute() {
     let now: ManualClock = Arc::new(AtomicI64::new(1_000_000));
     let db = jobs_db(&now);
