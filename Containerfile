@@ -1,6 +1,6 @@
 # Keep this on the runtime image's Debian release (trixie is Debian 13): the binaries link
 # against its glibc.
-FROM docker.io/library/rust:1.100-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build
+FROM docker.io/library/rust:1.100-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
 
 WORKDIR /src
 
@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # Distroless: glibc, libgcc, CA roots and tzdata only. No shell or package manager, so an
 # exploit gets no tools, and health checks must use the exec form.
-FROM gcr.io/distroless/cc-debian13@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
 
 # Relative defaults (oracle.sqlite, admin-keypair.json) resolve here.
 WORKDIR /app
