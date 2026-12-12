@@ -851,6 +851,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replays_only_successful_transactions_up_to_the_completion_slot() {
+        let fixture = history_fixture();
+        // The newest page of the history lists a transaction after the completion, which the
+        // node has not finalized yet, and a failed join in the slot of the completion. The
+        // node gives no finalized record for either of them, so a check that loads one of
+        // them ends with "Incomplete transaction history".
+        let (later, failed) = (sig(9), sig(8));
+        {
+            let mut store = fixture.transactions.lock().unwrap();
+            let mut failed_join = store[&fixture.join_sig].clone();
+            failed_join["meta"]["err"] = json!({ "InstructionError": [0, "Custom"] });
+            store.insert(failed.clone(), failed_join);
+        }
+        fixture.transport.push(
+            "getSignaturesForAddress",
+            Ok(json!([
+                { "signature": later, "slot": 3, "err": null },
+                { "signature": failed, "slot": 2, "err": { "InstructionError": [0, "Custom"] } },
+            ])),
+        );
+        let result = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap();
+        assert_eq!(result["participants"], json!([{ "address": PLAYER, "ticketCount": 1, "ticketIndices": [0] }]));
+        assert_eq!(result["transactionSignatures"], json!([fixture.init_sig, fixture.join_sig, fixture.complete_sig]));
+        // The completion is loaded once, and the two skipped transactions are never loaded.
+        let loaded: Vec<Value> =
+            fixture.transport.calls_for("getTransaction").into_iter().map(|(_, params)| params[0].clone()).collect();
+        assert_eq!(loaded, [json!(fixture.complete_sig), json!(fixture.join_sig), json!(fixture.init_sig)]);
+    }
+
+    #[tokio::test]
     async fn ignores_a_foreign_initialization_while_backfilling_this_game() {
         let fixture = history_fixture();
         {
