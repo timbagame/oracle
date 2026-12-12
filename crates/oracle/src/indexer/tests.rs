@@ -928,6 +928,19 @@ async fn hides_expired_open_games() {
 }
 
 #[tokio::test]
+async fn lists_an_open_game_until_the_second_it_expires() {
+    let s = seeded();
+    let (_, _, all) = api(&s).get("/api/active-games").await;
+    let expires_at = all["games"][0]["expiresAt"].as_i64().unwrap();
+    let at = |seconds: i64| Api::new(s.db.clone(), None, Arc::new(move || seconds * 1000));
+    let (_, _, last_second) = at(expires_at - 1).get("/api/active-games").await;
+    assert_eq!(last_second["count"], json!(1));
+    assert_eq!(last_second["games"][0]["timeLeft"], json!(1));
+    let (_, _, expired) = at(expires_at).get("/api/active-games").await;
+    assert_eq!(expired, json!({ "games": [], "count": 0 }));
+}
+
+#[tokio::test]
 async fn rejects_a_player_lookup_without_a_player() {
     let s = seeded();
     let (status, _, body) = api(&s).get("/api/my-active-games").await;

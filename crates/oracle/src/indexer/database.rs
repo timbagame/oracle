@@ -328,13 +328,9 @@ impl IndexerDatabase {
     }
 
     pub fn retry_verification_job(&self, signature: &str, attempts: i64) -> Result<()> {
-        let exponent = attempts.min(11);
-        let backoff = if exponent < 0 {
-            // 2 ** negative is a fraction in JavaScript.
-            (60_000.0 * 2f64.powi(exponent.max(-64) as i32)) as i64
-        } else {
-            60_000i64 * (1i64 << exponent)
-        };
+        // One minute times 2 ** attempts, as in JavaScript, where a negative count gives a
+        // fraction. Every product in the clamped range is a whole number an f64 holds exactly.
+        let backoff = (60_000.0 * 2f64.powi(attempts.clamp(-64, 11) as i32)) as i64;
         let next = self.now_ms() + backoff.min(86_400_000);
         self.with_conn(|conn| {
             run(

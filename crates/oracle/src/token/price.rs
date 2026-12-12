@@ -287,7 +287,12 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         r.prices(&mints, false).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        now.store(1_000 + TOKEN_PRICE_CACHE_TTL_MS + 1, Ordering::SeqCst);
+        // One millisecond before the cache time is over, the cached prices are still served.
+        now.store(1_000 + TOKEN_PRICE_CACHE_TTL_MS - 1, Ordering::SeqCst);
+        r.prices(&mints, false).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // At the instant they expire, they are fetched again.
+        now.store(1_000 + TOKEN_PRICE_CACHE_TTL_MS, Ordering::SeqCst);
         r.prices(&mints, false).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
@@ -324,7 +329,11 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(r.prices(&mints, false).await.unwrap()["A"], 4.0);
+        // The fake API answers only once. A second request would wait forever, so it fails here.
+        let cached = tokio::time::timeout(Duration::from_secs(5), r.prices(&mints, false))
+            .await
+            .expect("the second call is served from the cache");
+        assert_eq!(cached.unwrap()["A"], 4.0);
         assert_eq!(calls.load(Ordering::SeqCst), 1, "the second call is served from the cache");
     }
 
@@ -355,6 +364,20 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let r = resolver(calls, Arc::new(AtomicI64::new(0)), json!({"data": {"A": {"usdPrice": 3}}}));
         assert_eq!(r.prices(&["A".into()], false).await.unwrap()["A"], 3.0);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_query_of_the_price_url_and_replaces_its_ids() {
+        let urls = Arc::new(Mutex::new(Vec::new()));
+        let seen = urls.clone();
+        let fetcher: PriceFetcher = Arc::new(move |url, _| {
+            seen.lock().unwrap().push(url);
+            async { Ok((200, json!({"A": {"usdPrice": 1}}))) }.boxed()
+        });
+        let price_url = "https://prices.test/v3?ids=stale&showExtraInfo=true";
+        let r = JupiterTokenPriceResolver::with_fetcher(Some("k".into()), price_url, fetcher, Arc::new(|| 0));
+        assert_eq!(r.prices(&["A".into()], false).await.unwrap()["A"], 1.0);
+        assert_eq!(*urls.lock().unwrap(), ["https://prices.test/v3?showExtraInfo=true&ids=A"]);
     }
 
     #[test]

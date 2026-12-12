@@ -169,6 +169,9 @@ mod tests {
         let game =
             validate_create_game_request(&CreateGameRequest { token_mint: Some(CREATOR.into()), ..valid() }).unwrap();
         assert_eq!(game.token_mint, Address::parse(CREATOR).unwrap());
+        // 100 players is the limit, and it is allowed.
+        let game = validate_create_game_request(&CreateGameRequest { max_players: Some(100.0), ..valid() }).unwrap();
+        assert_eq!(game.max_players, 100);
         assert_eq!(error(CreateGameRequest { max_players: Some(101.0), ..valid() }), "Player limits are invalid");
         assert_eq!(
             error(CreateGameRequest { amount: Some("18446744073709551616".into()), ..valid() }),

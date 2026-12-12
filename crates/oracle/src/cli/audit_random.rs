@@ -635,6 +635,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_registry_is_compared_with_the_chain_only_when_it_has_players() {
+        let h = harness();
+        let account = game_account(2, 10, 2, 1_700_000_000, 600);
+        let value = account_value(&account);
+        h.transport.on(move |_, method, _| match method {
+            "getSlot" => Some(Ok(json!(100))),
+            "getAccountInfo" => Some(Ok(value.clone())),
+            _ => None,
+        });
+        // No local players yet: there is nothing to compare with the two tickets on chain.
+        let empty = h.service.generate_game_secrets(None).unwrap().game_address;
+        let output = audit_output(&h, options(Some(&empty)), "").await.unwrap();
+        assert!(output.contains("Tickets: 2 | Players(DB): 0 |"), "{output}");
+        assert!(!output.contains("Errors:"), "{output}");
+        // As many local players as tickets is not a mismatch.
+        let full = h.service.generate_game_secrets(None).unwrap().game_address;
+        join(&h, &full, &participants(&account));
+        let output = audit_output(&h, options(Some(&full)), "").await.unwrap();
+        assert!(output.contains("Tickets: 2 | Players(DB): 2 |"), "{output}");
+        assert!(!output.contains("Errors:"), "{output}");
+    }
+
+    #[tokio::test]
     async fn a_corrupt_secret_is_reported_instead_of_a_winner() {
         let h = harness();
         let account = game_account(2, 10, 2, 1_700_000_000, 600);

@@ -233,7 +233,13 @@ mod tests {
         let prices = TokenUsdPrices::with_fetcher(fetcher, Arc::new(move || clock.load(Ordering::SeqCst)));
         prices.get(std::slice::from_ref(&token), Some("key")).await;
         price.store(2, Ordering::SeqCst);
-        now.fetch_add(60_001, Ordering::SeqCst);
+        // One millisecond before the 60 seconds are over, the cached price is still served.
+        now.fetch_add(59_999, Ordering::SeqCst);
+        let cached = prices.get(std::slice::from_ref(&token), Some("key")).await;
+        assert_eq!(cached.get(&token), Some(&1.0));
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        // At the instant it expires, it is fetched again.
+        now.fetch_add(1, Ordering::SeqCst);
         let refreshed = prices.get(std::slice::from_ref(&token), Some("key")).await;
         assert_eq!(refreshed.get(&token), Some(&2.0));
         assert_eq!(calls.lock().unwrap().len(), 2);

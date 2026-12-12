@@ -1775,7 +1775,10 @@ mod tests {
             "getSignatureStatuses" => {
                 Some(Ok(json!({"value": [{"slot": 1, "confirmationStatus": "confirmed", "err": null}]})))
             }
-            "getBlockHeight" => Some(Ok(json!(1))),
+            // Past the blockhash (100). A transaction that is not confirmed at its first poll
+            // expires at once, so a broken status check fails the test instead of polling for
+            // the 60 second limit.
+            "getBlockHeight" => Some(Ok(json!(101))),
             _ => None,
         });
     }
@@ -3143,6 +3146,55 @@ mod tests {
         }
         log_db_error(Err::<(), _>(anyhow::anyhow!("disk full")), "Failed to save");
         log_db_error(Ok(()), "Saved fine");
+    }
+
+    #[test]
+    fn bot_wake_ups_have_their_own_log_messages() {
+        let options = OracleService::bot_attempt_options("game");
+        let success = options.success_log.expect("a success message");
+        assert_eq!(success("game", None), "🎯 Completed game game after bot wake-up");
+        let failure = options.failure_log.expect("a failure message");
+        assert_eq!(failure("game", Some("boom")), "❌ Bot-triggered completion failed: boom");
+        assert_eq!(failure("game", None), "❌ Bot-triggered completion failed: Unknown error");
+    }
+
+    #[test]
+    fn only_refused_bot_notifications_are_logged() {
+        // Runs again in a child process to read the log.
+        if std::env::var_os("TIMBA_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "core::service::tests::only_refused_bot_notifications_are_logged", "--nocapture"])
+                .env("TIMBA_CHILD", "1")
+                .env("LOG_LEVEL", "info")
+                .env_remove("LOG_SILENT")
+                .output()
+                .unwrap();
+            let logs =
+                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success(), "{output:?}");
+            assert!(logs.contains("Bot notification failed (500): bot offline"), "{logs}");
+            assert!(!logs.contains("Bot notification failed (200)"), "{logs}");
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let result = CompletionResult {
+                success: true,
+                winner_address: Some("w".into()),
+                tx_hash: Some("sig".into()),
+                total_pot: Some(5),
+                ..Default::default()
+            };
+            for status in [500, 200] {
+                let (url, mut bodies) = bot_server(status).await;
+                let mut config = OracleConfig::for_tests();
+                config.bot_internal_url = Some(url);
+                let h = harness_with(config, Keypair::generate(), &["https://a"]);
+                h.service.notify_bot_of_completion("g", &result).await.unwrap();
+                let body = tokio::time::timeout(Duration::from_secs(5), bodies.recv()).await.expect("bot notified");
+                assert_eq!(body.unwrap()["gameAddress"], "g");
+            }
+        });
     }
 
     #[tokio::test]

@@ -75,12 +75,9 @@ fn positive_decimal_fraction(value: f64) -> Result<(BigUint, BigUint), String> {
         return Err("token USD price exponent is invalid".into());
     }
     let number: BigUint = digits.parse().map_err(|_| "token USD price is invalid")?;
-    let ten = BigUint::from(10u32);
-    Ok(if exponent >= 0 {
-        (number * ten.pow(exponent as u32), BigUint::from(1u32))
-    } else {
-        (number, ten.pow((-exponent) as u32))
-    })
+    // At most 10^100, by the check above.
+    let scale = BigUint::from(10u32).pow(exponent.unsigned_abs() as u32);
+    Ok(if exponent >= 0 { (number * scale, BigUint::from(1u32)) } else { (number, scale) })
 }
 
 fn ceil_divide(numerator: BigUint, denominator: &BigUint) -> BigUint {

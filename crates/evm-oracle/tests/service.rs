@@ -191,9 +191,20 @@ mod authorize {
         let input =
             creation_intent(&fake, json!({ "amount": (U256::MAX / U256::from(2) + U256::from(1)).to_string() }));
         assert_eq!(error_of(fake.service.authorize(&input)).await, "Invalid game terms");
-        fake.chain.state().limits = [5, 600, 300, 3599, 10];
+        // The default timeout is 3600 seconds: equal to both limits is inside them.
+        fake.chain.state().limits = [5, 600, 3600, 3600, 10];
         let input = creation_intent(&fake, json!({}));
-        assert_eq!(error_of(fake.service.authorize(&input)).await, "Game exceeds current oracle limits");
+        let result = fake.service.authorize(&input).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        // One second past either limit is outside.
+        for limits in [[5, 600, 300, 3599, 10], [5, 600, 3601, 86_400, 10]] {
+            fake.chain.state().limits = limits;
+            assert_eq!(
+                error_of(fake.service.authorize(&input)).await,
+                "Game exceeds current oracle limits",
+                "{limits:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -803,6 +803,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_a_completion_whose_ticket_count_differs_from_the_replayed_joins() {
+        // One player joined, but the completion event claims two tickets.
+        let more = history_fixture();
+        edit_event(&more, &more.complete_sig, |data| data[72..76].copy_from_slice(&2u32.to_le_bytes()));
+        let error = verify_game_transaction(&more.rpc, &PROGRAM_ID, &more.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Ticket count mismatch");
+
+        // Nobody joined and the completion event claims no ticket: there is no winner to check.
+        let none = history_fixture();
+        edit_event(&none, &none.join_sig, |data| data[8..40].copy_from_slice(&[9; 32]));
+        edit_event(&none, &none.complete_sig, |data| data[72..76].copy_from_slice(&0u32.to_le_bytes()));
+        let error = verify_game_transaction(&none.rpc, &PROGRAM_ID, &none.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Ticket count mismatch");
+    }
+
+    #[tokio::test]
+    async fn counts_a_join_in_the_completion_transaction_before_the_completion_event() {
+        let fixture = history_fixture();
+        let join_log = fixture.transactions.lock().unwrap()[&fixture.join_sig]["meta"]["logMessages"][1].clone();
+        // The earlier transaction now joins another game. The join of this game is in the
+        // completion transaction, before the completion event.
+        edit_event(&fixture, &fixture.join_sig, |data| data[8..40].copy_from_slice(&[9; 32]));
+        fixture.transactions.lock().unwrap().get_mut(&fixture.complete_sig).unwrap()["meta"]["logMessages"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, join_log);
+        let result = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap();
+        assert_eq!(result["participants"], json!([{ "address": PLAYER, "ticketCount": 1, "ticketIndices": [0] }]));
+        assert_eq!(result["winner"], PLAYER);
+    }
+
+    #[tokio::test]
     async fn ignores_a_foreign_initialization_while_backfilling_this_game() {
         let fixture = history_fixture();
         {

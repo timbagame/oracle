@@ -666,7 +666,8 @@ mod tests {
         runtime.block_on(async {
             let transport = FakeTransport::new();
             transport.push("getSlot", Err(RpcError::json_rpc(-32602, "Invalid params")));
-            transport.push("getBlockTime", Err(RpcError::json_rpc(BLOCK_NOT_AVAILABLE, "Block not available")));
+            // The code a Solana node sends, not the constant: the test must notice if the constant changes.
+            transport.push("getBlockTime", Err(RpcError::json_rpc(-32004, "Block not available")));
             let pool = RpcPool::with_transport(&["https://a".into()], transport).unwrap();
             assert!(pool.get_slot().await.is_err());
             assert!(pool.get_block_time(9).await.is_err());
