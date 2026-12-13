@@ -50,7 +50,10 @@ mod tests {
         super::mark_process_start();
         let uptime = super::uptime_secs();
         assert!(uptime >= 0.0);
-        assert!(super::uptime_secs() >= uptime);
+        // The uptime runs with the clock: after a 20 ms sleep it is at least 15 ms later.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let later = super::uptime_secs();
+        assert!(later - uptime >= 0.015, "{uptime} -> {later}");
         let ms = super::now_ms();
         let secs = super::now_secs();
         assert!((secs - ms / 1000).abs() <= 1);

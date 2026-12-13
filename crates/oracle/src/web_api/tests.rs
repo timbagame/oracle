@@ -367,6 +367,43 @@ async fn token_config_keeps_serving_a_stale_value_when_the_background_refresh_fa
 }
 
 #[tokio::test]
+async fn token_config_windows_end_at_the_exact_millisecond() {
+    let accounts = token_chain();
+    let (rpc, transport) = rpc_for(&accounts);
+    let harness = Harness::new(oracle(rpc), ContractVersion::V0_2_0);
+    let reads = || method_calls(&transport, "getMultipleAccounts");
+    // The first load is fresh for 5000 ms. The chain is empty after it, so each later
+    // refresh reads the chain and fails, and the first value stays in the cache.
+    let first = harness.get("/web/config").await;
+    assert_eq!(first.status, StatusCode::OK);
+    accounts.lock().unwrap().clear();
+    let after_first = reads();
+
+    // One millisecond before the fresh window ends, no refresh starts.
+    harness.advance(4_999);
+    assert_eq!(harness.get("/web/config").await.text, first.text);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(reads(), after_first);
+
+    // At the end of the fresh window the value is stale: it is served, and a refresh starts.
+    harness.advance(1);
+    assert_eq!(harness.get("/web/config").await.text, first.text);
+    settle(|| reads() > after_first).await;
+    assert!(reads() > after_first);
+
+    // One millisecond before the stale window ends, 5 minutes later, it is still served.
+    harness.advance(299_999);
+    let stale = harness.get("/web/config").await;
+    assert_eq!((stale.status, &stale.text), (StatusCode::OK, &first.text));
+
+    // At the end of the stale window the request waits for the refresh, which fails.
+    harness.advance(1);
+    let expired = harness.get("/web/config").await;
+    assert_eq!(expired.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(expired.body, json!({ "error": "Game service temporarily unavailable" }));
+}
+
+#[tokio::test]
 async fn token_config_lists_tokens_with_the_minimums_from_the_oracle_token_policy() {
     let (rpc, transport) = rpc_for(&token_chain());
     let policy_reads = Arc::new(AtomicUsize::new(0));
@@ -591,6 +628,8 @@ async fn submission_rejects_malformed_bodies() {
         (submit(json!({ "txBase64": "A".repeat(4004) }).to_string(), "application/json"), "Invalid transaction"),
         (submit(Body::empty(), "application/json"), "Missing body"),
         (submit(" ".repeat(8193), "application/json; charset=utf-8"), "Request is too large"),
+        // Exactly 8192 bytes are read, so the content is what is wrong.
+        (submit(format!("{{}}{}", " ".repeat(8190)), "application/json"), "Invalid transaction"),
     ];
     for (request, message) in cases {
         let reply = harness.send(request).await;
@@ -644,6 +683,10 @@ async fn preparation_rejects_invalid_and_oversized_requests_before_rpc_or_signin
     assert_eq!((reply.status, reply.body), (StatusCode::BAD_REQUEST, json!({ "error": "Invalid game request" })));
     let reply = harness.send(post("/web/games/prepare", "application/json", " ".repeat(4097), &[])).await;
     assert_eq!((reply.status, reply.body), (StatusCode::BAD_REQUEST, json!({ "error": "Request is too large" })));
+    // Exactly 4096 bytes are read, so the content is what is wrong.
+    let at_limit = format!("{{}}{}", " ".repeat(4094));
+    let reply = harness.send(post("/web/games/prepare", "application/json", at_limit, &[])).await;
+    assert_eq!((reply.status, reply.body), (StatusCode::BAD_REQUEST, json!({ "error": "Invalid game request" })));
     let reply = harness.get("/web/verification/invalid").await;
     assert_eq!((reply.status, reply.body.clone()), (StatusCode::BAD_REQUEST, json!({ "error": "Invalid signature" })));
     assert_eq!(reply.header("cache-control"), None);

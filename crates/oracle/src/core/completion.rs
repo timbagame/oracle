@@ -722,7 +722,10 @@ mod tests {
             "getSignatureStatuses" => {
                 Some(Ok(json!({"value": [{"slot": 1, "confirmationStatus": "confirmed", "err": null}]})))
             }
-            "getBlockHeight" => Some(Ok(json!(1))),
+            // Past the blockhash (100). A transaction that is not confirmed at its first poll
+            // expires at once, so a broken status check fails the test instead of polling for
+            // the 60 second limit.
+            "getBlockHeight" => Some(Ok(json!(101))),
             _ => None,
         });
     }
@@ -1281,7 +1284,9 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
+    // Paused clock: the retry stays valid, so if it is never seen as confirmed, the test
+    // reaches the 60 second confirmation limit at once instead of polling for it.
+    #[tokio::test(start_paused = true)]
     async fn completions_bid_the_estimated_priority_fee_and_raise_it_on_retry() {
         // Regression: completions went out without a priority fee and about half were dropped.
         let h = harness(None);

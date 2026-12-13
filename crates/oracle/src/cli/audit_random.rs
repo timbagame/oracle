@@ -544,11 +544,28 @@ mod tests {
         }
     }
 
+    /// Ends the test binary with an error if the returned sender lives for a minute. The loop
+    /// in `audit` that asks for a game has no await, so a tokio time limit cannot stop it. The
+    /// real loop ends when the input ends: an empty answer is an error.
+    fn watchdog() -> std::sync::mpsc::Sender<()> {
+        let test = std::thread::current().name().unwrap_or("a test").to_string();
+        let (alive, ended) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if ended.recv_timeout(Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // Not `eprintln!`: the test harness captures it, and the exit would discard it.
+                let _ = writeln!(std::io::stderr(), "the audit in {test} did not end in 60 seconds");
+                std::process::exit(1);
+            }
+        });
+        alive
+    }
+
     /// Runs the audit with `typed` as stdin and returns what it printed.
     async fn audit_output(h: &Harness, options: CliOptions, typed: &str) -> anyhow::Result<String> {
         let mut input = std::io::Cursor::new(typed.as_bytes().to_vec());
         let mut out = Vec::new();
         // An audit that never ends must fail here, not hang the test.
+        let _alive = watchdog();
         tokio::time::timeout(Duration::from_secs(30), audit(&h.service, options, &mut input, &mut out))
             .await
             .expect("the audit ends")?;
@@ -632,6 +649,29 @@ mod tests {
         assert!(output.contains("Win probability (next 5 slots):\n  pos= 1 |"), "{output}");
         assert!(output.contains("- Player registry mismatch: on-chain ticketsCount=3, DB players=2"), "{output}");
         assert!(output.ends_with("Ctrl+C to exit.\n"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn a_registry_is_compared_with_the_chain_only_when_it_has_players() {
+        let h = harness();
+        let account = game_account(2, 10, 2, 1_700_000_000, 600);
+        let value = account_value(&account);
+        h.transport.on(move |_, method, _| match method {
+            "getSlot" => Some(Ok(json!(100))),
+            "getAccountInfo" => Some(Ok(value.clone())),
+            _ => None,
+        });
+        // No local players yet: there is nothing to compare with the two tickets on chain.
+        let empty = h.service.generate_game_secrets(None).unwrap().game_address;
+        let output = audit_output(&h, options(Some(&empty)), "").await.unwrap();
+        assert!(output.contains("Tickets: 2 | Players(DB): 0 |"), "{output}");
+        assert!(!output.contains("Errors:"), "{output}");
+        // As many local players as tickets is not a mismatch.
+        let full = h.service.generate_game_secrets(None).unwrap().game_address;
+        join(&h, &full, &participants(&account));
+        let output = audit_output(&h, options(Some(&full)), "").await.unwrap();
+        assert!(output.contains("Tickets: 2 | Players(DB): 2 |"), "{output}");
+        assert!(!output.contains("Errors:"), "{output}");
     }
 
     #[tokio::test]

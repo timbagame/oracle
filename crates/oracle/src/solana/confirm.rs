@@ -143,11 +143,14 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
+    // Every test runs on the paused tokio clock: a transaction that never confirms reaches
+    // the 60 second limit at once, so a broken status check fails the test instead of stalling it.
+
     fn blockhash() -> serde_json::Value {
         json!({"value": {"blockhash": "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM", "lastValidBlockHeight": 100}})
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn confirms_and_reports_failures() {
         let transport = FakeTransport::new();
         transport.on(|_, m, _| (m == "getBlockHeight").then(|| Ok(json!(10))));
@@ -172,7 +175,7 @@ mod tests {
         assert_eq!(err.to_string(), "Transaction sig expired before confirmation");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn retries_once_after_expiry() {
         let transport = FakeTransport::new();
         transport.on(|_, m, _| (m == "getLatestBlockhash").then(|| Ok(blockhash())));
@@ -243,7 +246,7 @@ mod tests {
         assert_eq!(checks, 30, "one expiry check every 2s");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn expired_transactions_are_resent_when_they_did_not_land() {
         let transport = FakeTransport::new();
         let pool = expired_pool(&transport);
@@ -259,7 +262,7 @@ mod tests {
         assert_eq!(sends(&transport), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn expired_transactions_are_resent_when_the_node_has_never_seen_them() {
         let transport = FakeTransport::new();
         let pool = expired_pool(&transport);
@@ -271,7 +274,7 @@ mod tests {
         assert_eq!(sends(&transport), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn expired_transactions_are_resent_when_their_status_is_unavailable() {
         let transport = FakeTransport::new();
         let pool = expired_pool(&transport);
@@ -282,7 +285,7 @@ mod tests {
         assert_eq!(sends(&transport), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn expired_transactions_that_landed_are_not_resent() {
         let transport = FakeTransport::new();
         let pool = expired_pool(&transport);

@@ -928,6 +928,19 @@ async fn hides_expired_open_games() {
 }
 
 #[tokio::test]
+async fn lists_an_open_game_until_the_second_it_expires() {
+    let s = seeded();
+    let (_, _, all) = api(&s).get("/api/active-games").await;
+    let expires_at = all["games"][0]["expiresAt"].as_i64().unwrap();
+    let at = |seconds: i64| Api::new(s.db.clone(), None, Arc::new(move || seconds * 1000));
+    let (_, _, last_second) = at(expires_at - 1).get("/api/active-games").await;
+    assert_eq!(last_second["count"], json!(1));
+    assert_eq!(last_second["games"][0]["timeLeft"], json!(1));
+    let (_, _, expired) = at(expires_at).get("/api/active-games").await;
+    assert_eq!(expired, json!({ "games": [], "count": 0 }));
+}
+
+#[tokio::test]
 async fn rejects_a_player_lookup_without_a_player() {
     let s = seeded();
     let (status, _, body) = api(&s).get("/api/my-active-games").await;
@@ -1221,6 +1234,21 @@ fn surfaces_job_cursor_and_verified_game_write_failures() {
     assert_eq!(count(&path, "verification_jobs"), 1);
     assert_eq!(f.db.get_verified_game("key").unwrap(), None);
     assert_eq!(f.db.get_cursor().unwrap(), None);
+}
+
+#[test]
+fn doubles_the_backoff_with_each_attempt_to_the_millisecond() {
+    let now: ManualClock = Arc::new(AtomicI64::new(1_000_000));
+    let db = jobs_db(&now);
+    db.queue_verification("sig-a").unwrap();
+    now.fetch_add(60_000, Ordering::SeqCst);
+    for attempts in 0..=10 {
+        db.retry_verification_job("sig-a", attempts).unwrap();
+        now.fetch_add((60_000 << attempts) - 1, Ordering::SeqCst);
+        assert_eq!(db.next_verification_job().unwrap(), None, "attempt {attempts}");
+        now.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(db.next_verification_job().unwrap(), job("sig-a", attempts + 1), "attempt {attempts}");
+    }
 }
 
 #[test]

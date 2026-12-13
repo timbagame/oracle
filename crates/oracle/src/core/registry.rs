@@ -1033,6 +1033,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_recovery_of_the_wrong_size_is_discarded() {
+        let h = manager_with(recovering(|_| Ok(Some(vec!["a".into()]))), None, 0);
+        track(&h, "short", &["kept"]);
+        assert_eq!(h.manager.try_recover_player_registry("short", &game_context(), 2, 1).await, None);
+        assert_eq!(h.db.get_game_players("short"), vec!["kept".to_string()], "the stored players stay");
+        assert_eq!(h.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn recovery_errors_and_reentry_return_none() {
         let h = manager_with(recovering(|_| Err(anyhow::anyhow!("network"))), None, 0);
         assert_eq!(h.manager.try_recover_player_registry("g", &game_context(), 2, 0).await, None);

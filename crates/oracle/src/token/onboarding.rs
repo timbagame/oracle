@@ -164,7 +164,10 @@ mod tests {
             ("getLatestBlockhash", json!({"value": {"blockhash": BLOCKHASH, "lastValidBlockHeight": 100}})),
             ("sendTransaction", json!("ata-sig")),
             ("getSignatureStatuses", json!({"value": [{"slot": 1, "confirmationStatus": "confirmed", "err": null}]})),
-            ("getBlockHeight", json!(1)),
+            // Past the blockhash (100). A transaction that is not confirmed at its first poll
+            // expires at once, so a broken status check fails the test instead of polling for
+            // the 60 second limit.
+            ("getBlockHeight", json!(101)),
         ];
         transport.on(move |_, method, _| {
             answers.iter().find(|(name, _)| *name == method).map(|(_, answer)| Ok(answer.clone()))

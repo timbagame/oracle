@@ -191,9 +191,20 @@ mod authorize {
         let input =
             creation_intent(&fake, json!({ "amount": (U256::MAX / U256::from(2) + U256::from(1)).to_string() }));
         assert_eq!(error_of(fake.service.authorize(&input)).await, "Invalid game terms");
-        fake.chain.state().limits = [5, 600, 300, 3599, 10];
+        // The default timeout is 3600 seconds: equal to both limits is inside them.
+        fake.chain.state().limits = [5, 600, 3600, 3600, 10];
         let input = creation_intent(&fake, json!({}));
-        assert_eq!(error_of(fake.service.authorize(&input)).await, "Game exceeds current oracle limits");
+        let result = fake.service.authorize(&input).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        // One second past either limit is outside.
+        for limits in [[5, 600, 300, 3599, 10], [5, 600, 3601, 86_400, 10]] {
+            fake.chain.state().limits = limits;
+            assert_eq!(
+                error_of(fake.service.authorize(&input)).await,
+                "Game exceeds current oracle limits",
+                "{limits:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -222,6 +233,15 @@ mod authorize {
             let error = error_of(fake.service.authorize(&input)).await;
             assert_eq!(error, "Invalid game terms");
         }
+    }
+
+    #[tokio::test]
+    async fn accepts_a_giveaway_that_needs_only_one_player() {
+        let fake = setup();
+        // A coinflip needs two players (see above); the other game type starts with one.
+        let input = creation_intent(&fake, json!({ "gameType": 1, "minPlayers": 1 }));
+        let result = fake.service.authorize(&input).await.unwrap();
+        assert_eq!((&result.request["gameType"], &result.request["minPlayers"]), (&json!(1), &json!(1)));
     }
 
     #[tokio::test]
@@ -643,6 +663,31 @@ mod tick_settlement {
         for check in checks {
             assert!(check - timba_common::time::now_ms() > 86_000_000);
         }
+    }
+
+    #[tokio::test]
+    async fn parks_a_never_created_game_only_after_the_deadline_window_has_passed() {
+        let fake = setup();
+        let now = fake.chain.state().now;
+        // The latest block is exactly 300 seconds after the deadline of A and 301 after that of B.
+        seed(&fake, GAME_A, SECRET_A, Some(now - 300));
+        seed(&fake, GAME_B, SECRET_B, Some(now - 301));
+        fake.chain.state().games.insert(GAME_A, timba_protocol::evm::abi::Game { status: 0, ..fake_game() });
+        fake.chain.state().games.insert(GAME_B, timba_protocol::evm::abi::Game { status: 0, ..fake_game() });
+        let before = timba_common::time::now_ms();
+        fake.service.tick().await.expect("tick");
+        let after = timba_common::time::now_ms();
+        let next_check = |id: B256| -> i64 {
+            fake.service
+                .store()
+                .db
+                .query_row("SELECT next_check FROM authorizations WHERE id=?", [id.to_string()], |row| row.get(0))
+                .expect("next check")
+        };
+        let poll = fake.service.config.poll_ms as i64;
+        assert!((before + poll..=after + poll).contains(&next_check(GAME_A)), "A is checked again at the next poll");
+        assert!((before + 86_400_000..=after + 86_400_000).contains(&next_check(GAME_B)), "B is parked for a day");
+        assert!(simulations(&fake).is_empty());
     }
 
     #[tokio::test]

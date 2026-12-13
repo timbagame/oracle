@@ -559,7 +559,12 @@ mod tests {
         assert_eq!(jobs(&path), vec![("bad".to_string(), 1), ("late".to_string(), 0)]);
 
         db.close();
-        let err = verification_worker(|_| async { Ok(()) }.boxed(), db, Shutdown::new()).await.unwrap_err();
+        // Nothing stops this worker but the closed database, so the wait has a limit (paused clock).
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(60),
+            verification_worker(|_| async { Ok(()) }.boxed(), db, Shutdown::new()),
+        );
+        let err = stopped.await.expect("a closed database stops the worker").unwrap_err();
         assert_eq!(err.to_string(), "Indexer database is closed");
     }
 }

@@ -414,7 +414,7 @@ mod tests {
             &address(GAME_KEY),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("Incomplete"));
+        assert_eq!(error.to_string(), "Incomplete join history");
         let error = replay_participants(&[ProgramEvent::PlayerRefunded(membership())], &address(GAME_KEY)).unwrap_err();
         assert_eq!(error.to_string(), "Incomplete refund history");
         let error = replay_participants(
@@ -658,13 +658,13 @@ mod tests {
         let missing = history_fixture();
         missing.transactions.lock().unwrap().remove(&missing.init_sig);
         let error = verify_game_transaction(&missing.rpc, &PROGRAM_ID, &missing.complete_sig).await.unwrap_err();
-        assert!(error.to_string().contains("Incomplete"), "{error}");
+        assert_eq!(error.to_string(), "Incomplete transaction history");
 
         let failed = history_fixture();
         failed.transactions.lock().unwrap().get_mut(&failed.complete_sig).unwrap()["meta"]["err"] =
             json!("synthetic failure");
         let error = verify_game_transaction(&failed.rpc, &PROGRAM_ID, &failed.complete_sig).await.unwrap_err();
-        assert!(error.to_string().contains("Finalized"), "{error}");
+        assert_eq!(error.to_string(), "Finalized transaction unavailable");
     }
 
     #[tokio::test]
@@ -684,6 +684,28 @@ mod tests {
             tx["transaction"]["message"]["instructions"][0]["data"] = json!(bs58::encode(data).into_string());
         }
         let error = verify_game_transaction(&tampered.rpc, &PROGRAM_ID, &tampered.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Invalid revealed commitment");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_signature_the_node_does_not_know() {
+        let fixture = history_fixture();
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &sig(9)).await.unwrap_err();
+        assert_eq!(error.to_string(), "Finalized transaction unavailable");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_reveal_that_belongs_to_another_game() {
+        // The secret matches its commitment, but the commitment is not the one of this game.
+        let fixture = history_fixture();
+        let other_secret = [8u8; 32];
+        let mut data = COMPLETE_GAME.to_vec();
+        data.extend_from_slice(&Sha256::digest(other_secret));
+        data.extend_from_slice(&other_secret);
+        data.extend_from_slice(&[0; 4]);
+        fixture.transactions.lock().unwrap().get_mut(&fixture.complete_sig).unwrap()["transaction"]["message"]
+            ["instructions"][0]["data"] = json!(bs58::encode(data).into_string());
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
         assert_eq!(error.to_string(), "Invalid revealed commitment");
     }
 
@@ -724,13 +746,19 @@ mod tests {
             let instructions =
                 &mut store.get_mut(&fixture.complete_sig).unwrap()["transaction"]["message"]["instructions"];
             let real = instructions[0].clone();
+            // Data that starts as a completion does, with a reveal that matches no game.
+            let completion = |len: usize| {
+                let mut data = COMPLETE_GAME.to_vec();
+                data.resize(len, 1);
+                bs58::encode(data).into_string()
+            };
             *instructions = json!([
-                // Another program.
-                { "programIdIndex": 1, "accounts": [0, 1], "data": bs58::encode([1u8; 80]).into_string() },
-                // Another game.
-                { "programIdIndex": 2, "accounts": [1, 0], "data": bs58::encode([1u8; 80]).into_string() },
-                // Too short to be a completion.
-                { "programIdIndex": 2, "accounts": [0, 1], "data": bs58::encode([1u8; 12]).into_string() },
+                // A completion of this game by another program.
+                { "programIdIndex": 1, "accounts": [0, 1], "data": completion(76) },
+                // A completion of another game.
+                { "programIdIndex": 2, "accounts": [1, 0], "data": completion(76) },
+                // One byte too short to hold a reveal.
+                { "programIdIndex": 2, "accounts": [0, 1], "data": completion(75) },
                 // Another instruction of the program.
                 { "programIdIndex": 2, "accounts": [0, 1], "data": bs58::encode([1u8; 80]).into_string() },
                 real,
@@ -800,6 +828,114 @@ mod tests {
         edit_event(&fixture, &fixture.join_sig, |data| data[8..40].copy_from_slice(&[9; 32]));
         let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
         assert_eq!(error.to_string(), "Ticket count mismatch");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_completion_whose_ticket_count_differs_from_the_replayed_joins() {
+        // One player joined, but the completion event claims two tickets.
+        let more = history_fixture();
+        edit_event(&more, &more.complete_sig, |data| data[72..76].copy_from_slice(&2u32.to_le_bytes()));
+        let error = verify_game_transaction(&more.rpc, &PROGRAM_ID, &more.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Ticket count mismatch");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_completion_of_a_game_without_players() {
+        // Nobody joined and the completion event claims no ticket: the counts agree, but
+        // there is no winner to check.
+        let none = history_fixture();
+        edit_event(&none, &none.join_sig, |data| data[8..40].copy_from_slice(&[9; 32]));
+        edit_event(&none, &none.complete_sig, |data| data[72..76].copy_from_slice(&0u32.to_le_bytes()));
+        let error = verify_game_transaction(&none.rpc, &PROGRAM_ID, &none.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Ticket count mismatch");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_completion_that_pays_someone_other_than_the_drawn_participant() {
+        // The submitted index is the drawn one, but the event names a winner who holds no ticket.
+        let fixture = history_fixture();
+        edit_event(&fixture, &fixture.complete_sig, |data| data[40..72].copy_from_slice(&address(OTHER).0));
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Winner mismatch");
+    }
+
+    // The oracle sends completions with no other program instruction, so this layout does not
+    // occur in its own transactions. It is the one history where "this transaction" and "the
+    // completion event" are different conditions.
+    #[tokio::test]
+    async fn counts_a_join_in_the_completion_transaction_before_the_completion_event() {
+        let fixture = history_fixture();
+        let join_log = fixture.transactions.lock().unwrap()[&fixture.join_sig]["meta"]["logMessages"][1].clone();
+        // The earlier transaction now joins another game. The join of this game is in the
+        // completion transaction, before the completion event.
+        edit_event(&fixture, &fixture.join_sig, |data| data[8..40].copy_from_slice(&[9; 32]));
+        fixture.transactions.lock().unwrap().get_mut(&fixture.complete_sig).unwrap()["meta"]["logMessages"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, join_log);
+        let result = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap();
+        assert_eq!(result["participants"], json!([{ "address": PLAYER, "ticketCount": 1, "ticketIndices": [0] }]));
+        assert_eq!(result["winner"], PLAYER);
+    }
+
+    #[tokio::test]
+    async fn replays_only_successful_transactions_up_to_the_completion_slot() {
+        let fixture = history_fixture();
+        // The newest page of the history lists a transaction after the completion and a failed
+        // join in the slot of the completion. The node has no record of the first, and its
+        // record of the second has an error, so a check that loads one of them ends with
+        // "Incomplete transaction history".
+        let (later, failed) = (sig(9), sig(8));
+        {
+            let mut store = fixture.transactions.lock().unwrap();
+            let mut failed_join = store[&fixture.join_sig].clone();
+            failed_join["meta"]["err"] = json!({ "InstructionError": [0, "Custom"] });
+            store.insert(failed.clone(), failed_join);
+        }
+        fixture.transport.push(
+            "getSignaturesForAddress",
+            Ok(json!([
+                { "signature": later, "slot": 3, "err": null },
+                { "signature": failed, "slot": 2, "err": { "InstructionError": [0, "Custom"] } },
+            ])),
+        );
+        let result = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap();
+        assert_eq!(result["participants"], json!([{ "address": PLAYER, "ticketCount": 1, "ticketIndices": [0] }]));
+        assert_eq!(result["transactionSignatures"], json!([fixture.init_sig, fixture.join_sig, fixture.complete_sig]));
+        // The completion is loaded once, and the two skipped transactions are never loaded.
+        let loaded: Vec<Value> =
+            fixture.transport.calls_for("getTransaction").into_iter().map(|(_, params)| params[0].clone()).collect();
+        assert_eq!(loaded, [json!(fixture.complete_sig), json!(fixture.join_sig), json!(fixture.init_sig)]);
+        // Each page starts after the last signature of the page before, skipped or not.
+        let cursors: Vec<Value> = fixture
+            .transport
+            .calls_for("getSignaturesForAddress")
+            .into_iter()
+            .map(|(_, params)| params[1]["before"].clone())
+            .collect();
+        assert_eq!(cursors, [Value::Null, json!(failed), json!(fixture.join_sig)]);
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_the_history_is_longer_than_the_page_budget() {
+        let fixture = history_fixture();
+        // Twenty pages of failed transactions come before the pages of the game.
+        for page in 0..20u8 {
+            let failed =
+                json!({ "signature": sig(50 + page), "slot": 1, "err": { "InstructionError": [0, "Custom"] } });
+            fixture.transport.push("getSignaturesForAddress", Ok(json!([failed])));
+        }
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Initialization history unavailable");
+        assert_eq!(fixture.transport.calls_for("getSignaturesForAddress").len(), 20);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_history_with_a_malformed_event() {
+        let fixture = history_fixture();
+        edit_event(&fixture, &fixture.join_sig, |data| data.push(0));
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Invalid Timba event length");
     }
 
     #[tokio::test]
