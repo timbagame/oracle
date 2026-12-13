@@ -724,13 +724,19 @@ mod tests {
             let instructions =
                 &mut store.get_mut(&fixture.complete_sig).unwrap()["transaction"]["message"]["instructions"];
             let real = instructions[0].clone();
+            // Data that starts as a completion does, with a reveal that matches no game.
+            let completion = |len: usize| {
+                let mut data = COMPLETE_GAME.to_vec();
+                data.resize(len, 1);
+                bs58::encode(data).into_string()
+            };
             *instructions = json!([
-                // Another program.
-                { "programIdIndex": 1, "accounts": [0, 1], "data": bs58::encode([1u8; 80]).into_string() },
-                // Another game.
-                { "programIdIndex": 2, "accounts": [1, 0], "data": bs58::encode([1u8; 80]).into_string() },
-                // Too short to be a completion.
-                { "programIdIndex": 2, "accounts": [0, 1], "data": bs58::encode([1u8; 12]).into_string() },
+                // A completion of this game by another program.
+                { "programIdIndex": 1, "accounts": [0, 1], "data": completion(76) },
+                // A completion of another game.
+                { "programIdIndex": 2, "accounts": [1, 0], "data": completion(76) },
+                // One byte too short to hold a reveal.
+                { "programIdIndex": 2, "accounts": [0, 1], "data": completion(75) },
                 // Another instruction of the program.
                 { "programIdIndex": 2, "accounts": [0, 1], "data": bs58::encode([1u8; 80]).into_string() },
                 real,

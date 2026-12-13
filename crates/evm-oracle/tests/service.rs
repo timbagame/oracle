@@ -666,6 +666,31 @@ mod tick_settlement {
     }
 
     #[tokio::test]
+    async fn parks_a_never_created_game_only_after_the_deadline_window_has_passed() {
+        let fake = setup();
+        let now = fake.chain.state().now;
+        // The latest block is exactly 300 seconds after the deadline of A and 301 after that of B.
+        seed(&fake, GAME_A, SECRET_A, Some(now - 300));
+        seed(&fake, GAME_B, SECRET_B, Some(now - 301));
+        fake.chain.state().games.insert(GAME_A, timba_protocol::evm::abi::Game { status: 0, ..fake_game() });
+        fake.chain.state().games.insert(GAME_B, timba_protocol::evm::abi::Game { status: 0, ..fake_game() });
+        let before = timba_common::time::now_ms();
+        fake.service.tick().await.expect("tick");
+        let after = timba_common::time::now_ms();
+        let next_check = |id: B256| -> i64 {
+            fake.service
+                .store()
+                .db
+                .query_row("SELECT next_check FROM authorizations WHERE id=?", [id.to_string()], |row| row.get(0))
+                .expect("next check")
+        };
+        let poll = fake.service.config.poll_ms as i64;
+        assert!((before + poll..=after + poll).contains(&next_check(GAME_A)), "A is checked again at the next poll");
+        assert!((before + 86_400_000..=after + 86_400_000).contains(&next_check(GAME_B)), "B is parked for a day");
+        assert!(simulations(&fake).is_empty());
+    }
+
+    #[tokio::test]
     async fn fails_the_cycle_when_an_uncreated_game_has_no_valid_stored_deadline() {
         let fake = setup();
         seed(&fake, GAME_A, SECRET_A, None);
