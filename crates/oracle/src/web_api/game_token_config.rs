@@ -350,7 +350,6 @@ mod tests {
             "Invalid token policy at index 1: accepted minimum must not exceed the recommended minimum"
         );
         for broken in [
-            TokenPolicy { accepted_minimum_amount_raw: "25034000002".into(), ..policy() },
             TokenPolicy { mint: "nope".into(), ..policy() },
             TokenPolicy { revision: -1, ..policy() },
             TokenPolicy { effective_at: "2026-09-02T12:00:00+00:00".into(), ..policy() },

@@ -166,7 +166,7 @@ impl PublicIndexer {
             while !self.wake_requested.load(Ordering::SeqCst) {
                 self.wake.notified().await;
             }
-            // A sleep of 0 ms ends at once.
+            // A sleep of 0 ms ends at the next timer tick, about 1 ms later.
             tokio::time::sleep(Duration::from_millis(self.event_debounce_ms)).await;
         };
         tokio::select! {
