@@ -50,20 +50,18 @@ fn read_positive_price(entry: Option<&Value>) -> Option<f64> {
         Value::Number(number) => number.as_f64()?,
         Value::String(text) => js_number(text)?,
         Value::Bool(flag) => f64::from(u8::from(*flag)),
-        Value::Null => 0.0,
+        // `null` is 0 in JavaScript, which is not a price either.
         _ => return None,
     };
     (price.is_finite() && price > 0.0).then_some(price)
 }
 
-/// Approximates JavaScript `Number(string)` for decimal input.
+/// Approximates JavaScript `Number(string)` for decimal input. "Infinity" and "NaN" parse to
+/// values that are not finite, which the caller refuses.
 fn js_number(text: &str) -> Option<f64> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Some(0.0);
-    }
-    if trimmed.eq_ignore_ascii_case("infinity") || trimmed.eq_ignore_ascii_case("nan") {
-        return None;
     }
     trimmed.parse::<f64>().ok()
 }
@@ -391,7 +389,9 @@ mod tests {
         assert_eq!(price(json!(false)), None);
         assert_eq!(price(json!(null)), None);
         assert_eq!(price(json!("Infinity")), None);
+        assert_eq!(price(json!("-infinity")), None);
         assert_eq!(price(json!("NaN")), None);
+        assert_eq!(price(json!("nan")), None);
         assert_eq!(price(json!("cheap")), None);
         assert_eq!(price(json!(-1)), None);
         assert_eq!(price(json!([1])), None);

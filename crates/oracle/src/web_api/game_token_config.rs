@@ -341,6 +341,14 @@ mod tests {
     #[test]
     fn validates_token_policies_like_the_protocol_schema() {
         assert_eq!(validate_token_policies(&[policy()]).unwrap(), [Address::parse(&policy().mint).unwrap()]);
+        // The accepted minimum can be equal to the recommended minimum, and not one unit more.
+        let equal = TokenPolicy { accepted_minimum_amount_raw: "25034000001".into(), ..policy() };
+        assert_eq!(validate_token_policies(&[equal]).unwrap(), [Address::parse(&policy().mint).unwrap()]);
+        let over = TokenPolicy { accepted_minimum_amount_raw: "25034000002".into(), ..policy() };
+        assert_eq!(
+            validate_token_policies(&[policy(), over]).unwrap_err().to_string(),
+            "Invalid token policy at index 1: accepted minimum must not exceed the recommended minimum"
+        );
         for broken in [
             TokenPolicy { accepted_minimum_amount_raw: "25034000002".into(), ..policy() },
             TokenPolicy { mint: "nope".into(), ..policy() },

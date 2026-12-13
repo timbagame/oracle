@@ -166,8 +166,9 @@ mod tests {
         let first = bounded.get("first");
         let mut first = Box::pin(first);
         assert!(futures::poll!(first.as_mut()).is_pending());
-        let error = bounded.get("second").await.unwrap_err();
-        assert!(error.to_string().contains("capacity"));
+        // The refusal comes at once. A request that waited here would wait for the first load.
+        let error = bounded.get("second").now_or_never().expect("refused without waiting").unwrap_err();
+        assert_eq!(error.to_string(), "Verification capacity reached");
         resolve.send(()).unwrap();
         assert_eq!(first.await.unwrap(), json!("ok"));
 

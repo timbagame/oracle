@@ -98,7 +98,7 @@ async fn read_body(headers: &HeaderMap, body: Body, max_bytes: usize) -> Result<
         }
         bytes.extend_from_slice(&chunk);
     }
-    if !received_any && bytes.is_empty() {
+    if !received_any {
         return Err(validation("Missing body"));
     }
     serde_json::from_slice(&bytes).map_err(|_| validation("Invalid JSON"))

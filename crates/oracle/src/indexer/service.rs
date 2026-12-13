@@ -166,9 +166,8 @@ impl PublicIndexer {
             while !self.wake_requested.load(Ordering::SeqCst) {
                 self.wake.notified().await;
             }
-            if self.event_debounce_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(self.event_debounce_ms)).await;
-            }
+            // A sleep of 0 ms ends at once.
+            tokio::time::sleep(Duration::from_millis(self.event_debounce_ms)).await;
         };
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
@@ -271,6 +270,45 @@ mod tests {
         indexer.request_catch_up();
         tokio::time::timeout(Duration::from_secs(5), running).await.unwrap().unwrap();
         assert_eq!(*calls.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn logs_a_cycle_only_when_it_processed_transactions() {
+        // Runs again in a child process to read the log.
+        if std::env::var_os("TIMBA_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "indexer::service::tests::logs_a_cycle_only_when_it_processed_transactions"])
+                .arg("--nocapture")
+                .env("TIMBA_CHILD", "1")
+                .env("LOG_LEVEL", "info")
+                .env_remove("LOG_SILENT")
+                .output()
+                .unwrap();
+            let logs =
+                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success(), "{output:?}");
+            assert!(logs.contains("Public indexer processed 2 transactions and 1 game changes."), "{logs}");
+            assert_eq!(logs.matches("Public indexer processed").count(), 1, "{logs}");
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let indexer = indexer(5, 0);
+            let shutdown = Shutdown::new();
+            let mut cycles = 0;
+            // The first cycle finds nothing. The second finds two transactions and one game change.
+            let run = indexer.run_loop(&shutdown, |_| {
+                cycles += 1;
+                let result = if cycles == 1 {
+                    RunOnceResult::default()
+                } else {
+                    shutdown.trigger();
+                    RunOnceResult { transactions: 2, indexed: 1, cache_flush_in_ms: None }
+                };
+                async move { Ok(result) }
+            });
+            tokio::time::timeout(Duration::from_secs(5), run).await.expect("the loop stops");
+        });
     }
 
     #[tokio::test]
