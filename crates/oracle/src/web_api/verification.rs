@@ -687,6 +687,28 @@ mod tests {
         assert_eq!(error.to_string(), "Invalid revealed commitment");
     }
 
+    #[tokio::test]
+    async fn refuses_a_signature_the_node_does_not_know() {
+        let fixture = history_fixture();
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &sig(9)).await.unwrap_err();
+        assert_eq!(error.to_string(), "Finalized transaction unavailable");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_reveal_that_belongs_to_another_game() {
+        // The secret matches its commitment, but the commitment is not the one of this game.
+        let fixture = history_fixture();
+        let other_secret = [8u8; 32];
+        let mut data = COMPLETE_GAME.to_vec();
+        data.extend_from_slice(&Sha256::digest(other_secret));
+        data.extend_from_slice(&other_secret);
+        data.extend_from_slice(&[0; 4]);
+        fixture.transactions.lock().unwrap().get_mut(&fixture.complete_sig).unwrap()["transaction"]["message"]
+            ["instructions"][0]["data"] = json!(bs58::encode(data).into_string());
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Invalid revealed commitment");
+    }
+
     /// Edits the first event payload of a stored transaction.
     fn edit_event(fixture: &Fixture, signature: &str, edit: impl FnOnce(&mut Vec<u8>)) {
         let mut store = fixture.transactions.lock().unwrap();
@@ -859,10 +881,10 @@ mod tests {
     #[tokio::test]
     async fn replays_only_successful_transactions_up_to_the_completion_slot() {
         let fixture = history_fixture();
-        // The newest page of the history lists a transaction after the completion, which the
-        // node has not finalized yet, and a failed join in the slot of the completion. The
-        // node gives no finalized record for either of them, so a check that loads one of
-        // them ends with "Incomplete transaction history".
+        // The newest page of the history lists a transaction after the completion and a failed
+        // join in the slot of the completion. The node has no record of the first, and its
+        // record of the second has an error, so a check that loads one of them ends with
+        // "Incomplete transaction history".
         let (later, failed) = (sig(9), sig(8));
         {
             let mut store = fixture.transactions.lock().unwrap();
@@ -884,6 +906,36 @@ mod tests {
         let loaded: Vec<Value> =
             fixture.transport.calls_for("getTransaction").into_iter().map(|(_, params)| params[0].clone()).collect();
         assert_eq!(loaded, [json!(fixture.complete_sig), json!(fixture.join_sig), json!(fixture.init_sig)]);
+        // Each page starts after the last signature of the page before, skipped or not.
+        let cursors: Vec<Value> = fixture
+            .transport
+            .calls_for("getSignaturesForAddress")
+            .into_iter()
+            .map(|(_, params)| params[1]["before"].clone())
+            .collect();
+        assert_eq!(cursors, [Value::Null, json!(failed), json!(fixture.join_sig)]);
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_the_history_is_longer_than_the_page_budget() {
+        let fixture = history_fixture();
+        // Twenty pages of failed transactions come before the pages of the game.
+        for page in 0..20u8 {
+            let failed =
+                json!({ "signature": sig(50 + page), "slot": 1, "err": { "InstructionError": [0, "Custom"] } });
+            fixture.transport.push("getSignaturesForAddress", Ok(json!([failed])));
+        }
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Initialization history unavailable");
+        assert_eq!(fixture.transport.calls_for("getSignaturesForAddress").len(), 20);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_history_with_a_malformed_event() {
+        let fixture = history_fixture();
+        edit_event(&fixture, &fixture.join_sig, |data| data.push(0));
+        let error = verify_game_transaction(&fixture.rpc, &PROGRAM_ID, &fixture.complete_sig).await.unwrap_err();
+        assert_eq!(error.to_string(), "Invalid Timba event length");
     }
 
     #[tokio::test]

@@ -544,21 +544,23 @@ mod tests {
         }
     }
 
-    /// Runs the audit with `typed` as stdin and returns what it printed.
     /// Ends the test binary with an error if the returned sender lives for a minute. The loop
     /// in `audit` that asks for a game has no await, so a tokio time limit cannot stop it. The
     /// real loop ends when the input ends: an empty answer is an error.
     fn watchdog() -> std::sync::mpsc::Sender<()> {
+        let test = std::thread::current().name().unwrap_or("a test").to_string();
         let (alive, ended) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             if ended.recv_timeout(Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                eprintln!("an audit did not end in 60 seconds");
+                // Not `eprintln!`: the test harness captures it, and the exit would discard it.
+                let _ = writeln!(std::io::stderr(), "the audit in {test} did not end in 60 seconds");
                 std::process::exit(1);
             }
         });
         alive
     }
 
+    /// Runs the audit with `typed` as stdin and returns what it printed.
     async fn audit_output(h: &Harness, options: CliOptions, typed: &str) -> anyhow::Result<String> {
         let mut input = std::io::Cursor::new(typed.as_bytes().to_vec());
         let mut out = Vec::new();
