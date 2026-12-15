@@ -2720,6 +2720,9 @@ mod tests {
         // Event-driven attempts without context schedule a readiness retry.
         h.service.clone().try_auto_complete(None, "unknown".into(), "player joined".into()).await;
         assert_eq!(retry_entry(&h, "unknown", |e| (e.mode, e.readiness_attempt)), (RetryMode::Readiness, 1));
+        // A second wake-up before the game is stored continues the same retry budget.
+        assert_eq!(h.service.complete_game_now("unknown").await, None);
+        assert_eq!(retry_entry(&h, "unknown", |e| e.readiness_attempt), 2);
         h.service.cancel_completion_retry("unknown");
 
         // A fallback scan retry without context keeps the transient burst going.
