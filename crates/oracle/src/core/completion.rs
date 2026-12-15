@@ -20,7 +20,7 @@ use crate::metrics::{CompletionOutcome, CompletionRecord, OracleMetrics};
 use crate::program_client::{is_account_missing_error, ProgramClient};
 use crate::solana::confirm::submit_transaction_from;
 use crate::solana::tx::sign_legacy_transaction;
-use crate::solana::{Keypair, RpcPool};
+use crate::solana::{Keypair, RpcError, RpcPool};
 
 pub const SECRET_KEY_LENGTH: usize = 32;
 
@@ -243,6 +243,16 @@ impl CompletionManager {
     ) -> CompletionResult {
         match self.try_complete_game(game_address, readiness, context).await {
             Ok(result) => result,
+            // A node simulating the draw can still see the game before the last join.
+            // Timba's GameNotReadyForOracle (7102) means no transaction was sent.
+            Err(error)
+                if error.downcast_ref::<RpcError>().is_some_and(|rpc| {
+                    rpc.code == Some(-32002) && rpc.message.contains("custom program error: 0x1bbe ")
+                }) =>
+            {
+                self.consume_readiness(game_address);
+                CompletionResult::not_ready_with(error.to_string())
+            }
             Err(error) => self.record_completion_failure(game_address, &format!("{error:#}"), false, None),
         }
     }
@@ -752,7 +762,7 @@ mod tests {
         assert!(is_transient_completion_failure(Some("Transaction sig expired before confirmation")));
         assert!(!is_transient_completion_failure(Some("Ticket registry out of sync")));
         assert!(!is_transient_completion_failure(Some(NO_SECRET_KEY_MESSAGE)));
-        // A failed preflight is permanent unless the node blames the blockhash.
+        // A generic program rejection is permanent. A stale blockhash is transient.
         let simulation = "Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1771";
         assert!(!is_transient_completion_failure(Some(&RpcError::json_rpc(-32002, simulation).to_string())));
         let stale = "Transaction simulation failed: Blockhash not found";

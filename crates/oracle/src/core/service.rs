@@ -122,6 +122,7 @@ struct CompletionRetry {
     mode: RetryMode,
     transient_attempt: usize,
     readiness_attempt: usize,
+    preflight_attempt: usize,
     /// Timer token plus handle; the token identifies the timer that owns the
     /// entry (the TS `current.timer !== timer` check).
     timer: Option<(u64, JoinHandle<()>)>,
@@ -147,7 +148,9 @@ fn cooling_down(next_eligible_at: i64, now: i64) -> bool {
 }
 
 fn is_fallback_scan_trigger(trigger: &str) -> bool {
-    trigger == "fallback scan" || trigger.starts_with("fallback scan retry")
+    trigger == "fallback scan"
+        || trigger.starts_with("fallback scan retry")
+        || trigger.starts_with("fallback scan readiness retry")
 }
 
 fn iso_time(ms: i64) -> String {
@@ -903,8 +906,13 @@ impl OracleService {
                 } else {
                     // A fresh bot/event wake-up can consume a pending readiness
                     // retry immediately instead of waiting behind a stale-read
-                    // timer, while transient retries stay coalesced.
-                    if retry_attempt == 0 && existing.mode == RetryMode::Readiness && existing.timer.is_some() {
+                    // timer. Once preflight disagreed, keep the timer: a concurrent
+                    // scan may supply a snapshot from before the last join.
+                    if retry_attempt == 0
+                        && existing.mode == RetryMode::Readiness
+                        && existing.preflight_attempt == 0
+                        && existing.timer.is_some()
+                    {
                         cancel_timer(existing.timer.take());
                         existing.game_key = game_key.or(existing.game_key);
                         existing.trigger = trigger.to_string();
@@ -957,6 +965,7 @@ impl OracleService {
                 mode,
                 transient_attempt: 0,
                 readiness_attempt: 0,
+                preflight_attempt: 0,
                 timer: None,
                 game_key,
                 trigger: trigger.to_string(),
@@ -1000,11 +1009,33 @@ impl OracleService {
                 if result.success {
                     self.cancel_completion_retry(&game_address);
                 } else if result.not_ready {
-                    if fallback {
-                        self.cancel_completion_retry(&game_address);
+                    // The first preflight rejection starts its own bounded sequence:
+                    // waiting for players may have consumed the read retries. Even a
+                    // scan must keep retrying if the next account read also lags.
+                    let next = {
+                        let mut retries = self.retries.lock().expect("completion retries");
+                        let entry = retries.get_mut(&game_address)?;
+                        if result.error.is_some() || entry.preflight_attempt != 0 {
+                            entry.preflight_attempt += 1;
+                            Some(entry.preflight_attempt)
+                        } else if fallback {
+                            None
+                        } else {
+                            Some(entry.readiness_attempt + 1)
+                        }
+                    };
+                    if let Some(attempt) = next {
+                        // The same contract error also covers a closed settlement window.
+                        // Count one failure per exhausted burst so scans eventually stop.
+                        if attempt > READINESS_RETRY_DELAYS_MS.len() && result.error.is_some() {
+                            log_db_error(
+                                self.db.increment_completion_attempts(&game_address),
+                                "Failed to count exhausted preflight retries",
+                            );
+                        }
+                        self.schedule_readiness_retry(&game_address, game_key, &trigger, attempt);
                     } else {
-                        let next = self.next_readiness_attempt(&game_address, mode, retry_attempt);
-                        self.schedule_readiness_retry(&game_address, game_key, &trigger, next);
+                        self.cancel_completion_retry(&game_address);
                     }
                 } else if is_transient_completion_failure(result.error.as_deref()) {
                     self.record_transient_completion_failure(&game_address);
@@ -1285,6 +1316,7 @@ impl OracleService {
                 mode: RetryMode::Transient,
                 transient_attempt: attempt,
                 readiness_attempt,
+                preflight_attempt: 0,
                 timer: Some((token, handle)),
                 game_key,
                 trigger: trigger.to_string(),
@@ -1627,6 +1659,7 @@ mod tests {
                 mode: RetryMode::Transient,
                 transient_attempt: 3,
                 readiness_attempt: 0,
+                preflight_attempt: 0,
                 timer: None,
                 game_key: None,
                 trigger: "test".into(),
@@ -1842,6 +1875,7 @@ mod tests {
             mode,
             transient_attempt: if mode == RetryMode::Transient { attempt } else { 0 },
             readiness_attempt: if mode == RetryMode::Readiness { attempt } else { 0 },
+            preflight_attempt: 0,
             timer,
             game_key: None,
             trigger: "test".into(),
@@ -2246,20 +2280,144 @@ mod tests {
         h.service.clear_completion_retries();
     }
 
-    #[tokio::test]
-    async fn failed_simulations_count_as_permanent_failures() {
+    const NOT_READY_SIMULATION: &str =
+        "Transaction simulation failed: Error processing Instruction 2: custom program error: 0x1bbe";
+
+    #[tokio::test(start_paused = true)]
+    async fn stale_preflight_rechecks_the_game_and_completes_without_a_scan() {
         let h = harness();
         let (game, _) = ready_game(&h);
-        let simulation = "Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1771";
-        h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, simulation)));
-        let result = h.service.complete_game_now(&game).await.unwrap();
-        assert!(!result.success && !result.not_ready, "{result:?}");
-        assert!(result.error.as_deref().unwrap().contains("custom program error"), "{result:?}");
-        assert!(!is_transient_completion_failure(result.error.as_deref()), "{result:?}");
-        assert!(h.service.retries.lock().unwrap().is_empty());
-        let state = h.service.db.get_completion_attempt_state(&game).unwrap();
+        h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, NOT_READY_SIMULATION)));
+
+        h.service.clone().try_auto_complete(None, game.clone(), "joined".into()).await;
+        let state = h.service.db.get_completion_attempt_state(&game).expect("tracked game");
+        assert_eq!(state.completion_attempts, 0);
+        assert_eq!(state.completion_failure_kind, None);
+        assert!(!h.service.readiness_cache.lock().expect("cache").contains_key(&game));
+        assert!(h.transport.calls_for("getSignatureStatuses").is_empty());
+        let reads = account_calls(&h);
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 1);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(h.service.db.get_game_status(&game).as_deref(), Some("completed"));
+        assert!(account_calls(&h) > reads);
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 2);
+        assert_eq!(h.transport.calls_for("getSignatureStatuses").len(), 1);
+        assert!(h.service.retries.lock().expect("retries").is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stale_preflight_after_the_last_pending_retry_gets_a_bounded_retry_budget() {
+        let h = harness();
+        let (game, _) = ready_game(&h);
+        for _ in 0..3 {
+            h.transport.push("getAccountInfo", Ok(game_value(1, 2, 2, BLOCK_TIME as u64, 600)));
+        }
+        for _ in 0..4 {
+            h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, NOT_READY_SIMULATION)));
+        }
+        for _ in 0..3 {
+            assert!(h.service.complete_game_now(&game).await.expect("pending").not_ready);
+        }
+        assert_eq!(retry_entry(&h, &game, |e| e.readiness_attempt), 3);
+        let result = h.service.complete_game_now(&game).await.expect("preflight");
+        assert!(result.not_ready, "{result:?}");
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 2);
+        tokio::time::sleep(Duration::from_secs(14)).await;
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 4);
+        assert!(h.service.retries.lock().expect("retries").is_empty());
+        let state = h.service.db.get_completion_attempt_state(&game).expect("tracked game");
         assert_eq!(state.completion_attempts, 1);
-        assert_eq!(state.completion_failure_kind, Some(CompletionFailureKind::Permanent));
+        assert_eq!(state.status, "pending");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_preflight_rejections_eventually_stop_scans() {
+        let h = harness();
+        // A full game past its settlement window also returns GameNotReadyForOracle.
+        let (game, _) = ready_game(&h);
+        let adapter = ScanAdapter { service: Arc::downgrade(&h.service), completion: h.service.completion.clone() };
+        for attempts in 1..=MAX_COMPLETION_ATTEMPTS {
+            for _ in 0..4 {
+                h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, NOT_READY_SIMULATION)));
+            }
+            assert!(adapter.attempt(AttemptOptions::new(&game)).await.expect("scan").expect("attempt").not_ready);
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let state = h.service.db.get_completion_attempt_state(&game).expect("tracked game");
+            assert_eq!(state.completion_attempts, attempts);
+            assert_eq!(state.completion_failure_kind, Some(CompletionFailureKind::Permanent));
+        }
+        assert_eq!(adapter.attempt(AttemptOptions::new(&game)).await.expect("scan"), None);
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 20);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stale_preflight_timer_survives_a_concurrent_scan_and_bot_wakeup() {
+        let h = harness();
+        let (game, _) = ready_game(&h);
+        h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, NOT_READY_SIMULATION)));
+        h.service.clone().try_auto_complete(None, game.clone(), "joined".into()).await;
+
+        let adapter = ScanAdapter { service: Arc::downgrade(&h.service), completion: h.service.completion.clone() };
+        let mut stale = AttemptOptions::new(&game);
+        stale.readiness = Some(Readiness {
+            ready: false,
+            game_account: Some(crate::core::testing::game_account(1, 2, 2, BLOCK_TIME as u64, 600)),
+            evaluated_at: Some(BLOCK_TIME),
+        });
+        stale.skip_readiness_check = true;
+        assert_eq!(adapter.attempt(stale).await.expect("scan"), None);
+        assert_eq!(h.service.complete_game_now(&game).await, None);
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 1);
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert_eq!(h.service.db.get_game_status(&game).as_deref(), Some("completed"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stale_preflight_during_a_scan_retries_before_the_next_scan() {
+        let h = harness();
+        let (game, _) = ready_game(&h);
+        // Only scans can recover a legacy row at the attempt limit.
+        exec_sql(
+            h._dir.path(),
+            &format!(
+                "UPDATE game_tracking SET completion_attempts = {MAX_COMPLETION_ATTEMPTS},
+                 completion_failure_kind = NULL WHERE game_address = '{game}'"
+            ),
+        );
+        h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, NOT_READY_SIMULATION)));
+        let adapter = ScanAdapter { service: Arc::downgrade(&h.service), completion: h.service.completion.clone() };
+        let result = adapter.attempt(AttemptOptions::new(&game)).await.expect("scan").expect("attempt");
+        assert!(result.not_ready, "{result:?}");
+        // The next RPC node can also lag. A stale account must not cancel recovery.
+        h.transport.push("getAccountInfo", Ok(game_value(1, 2, 2, BLOCK_TIME as u64, 600)));
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 1);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(h.service.db.get_game_status(&game).as_deref(), Some("completed"));
+    }
+
+    #[tokio::test]
+    async fn other_simulation_and_server_errors_still_count_as_permanent_failures() {
+        let simulation = "Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1771";
+        for error in [
+            RpcError::json_rpc(-32002, simulation),
+            RpcError::json_rpc(-32002, &format!("{NOT_READY_SIMULATION}0")),
+            RpcError::json_rpc(-32003, NOT_READY_SIMULATION),
+        ] {
+            let h = harness();
+            let (game, _) = ready_game(&h);
+            h.transport.push("sendTransaction", Err(error.clone()));
+            let result = h.service.complete_game_now(&game).await.expect("attempt");
+            assert!(!result.success && !result.not_ready, "{result:?}");
+            assert_eq!(result.error, Some(error.to_string()));
+            assert!(!is_transient_completion_failure(result.error.as_deref()), "{result:?}");
+            assert!(h.service.retries.lock().expect("retries").is_empty());
+            let state = h.service.db.get_completion_attempt_state(&game).expect("tracked game");
+            assert_eq!(state.completion_attempts, 1);
+            assert_eq!(state.completion_failure_kind, Some(CompletionFailureKind::Permanent));
+        }
     }
 
     #[tokio::test]
@@ -2426,6 +2584,10 @@ mod tests {
         h.service.retries.lock().unwrap().insert(game.clone(), active_entry(RetryMode::Transient, 2, None));
         assert_eq!(retry(1, RetryMode::Transient).await, None, "stale attempt number");
         assert_eq!(retry(2, RetryMode::Readiness).await, None, "different mode");
+        // A timer that already fired owns the active read until it finishes.
+        h.service.retries.lock().expect("retries").insert(game.clone(), active_entry(RetryMode::Readiness, 1, None));
+        assert_eq!(h.service.complete_game_now(&game).await, None);
+        h.service.retries.lock().expect("retries").insert(game.clone(), active_entry(RetryMode::Transient, 2, None));
         let result = retry(2, RetryMode::Transient).await.unwrap();
         assert!(result.not_ready, "expected retry runs");
         h.service.cancel_completion_retry(&game);
@@ -2586,6 +2748,9 @@ mod tests {
         // Event-driven attempts without context schedule a readiness retry.
         h.service.clone().try_auto_complete(None, "unknown".into(), "player joined".into()).await;
         assert_eq!(retry_entry(&h, "unknown", |e| (e.mode, e.readiness_attempt)), (RetryMode::Readiness, 1));
+        // A second wake-up before the game is stored continues the same retry budget.
+        assert_eq!(h.service.complete_game_now("unknown").await, None);
+        assert_eq!(retry_entry(&h, "unknown", |e| e.readiness_attempt), 2);
         h.service.cancel_completion_retry("unknown");
 
         // A fallback scan retry without context keeps the transient burst going.
