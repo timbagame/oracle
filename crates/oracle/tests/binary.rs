@@ -44,16 +44,22 @@ fn rpc_result(method: &str, params: &Value) -> Result<Value, Value> {
 
 impl FakeSolana {
     async fn start() -> Self {
+        Self::with_rpc(rpc_result).await
+    }
+
+    async fn with_rpc(rpc: impl Fn(&str, &Value) -> Result<Value, Value> + Send + Sync + 'static) -> Self {
+        let rpc = Arc::new(rpc);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let log = calls.clone();
         let app = Router::new().route(
             "/",
             post(move |Json(body): Json<Value>| {
                 let log = log.clone();
+                let rpc = rpc.clone();
                 async move {
                     let method = body["method"].as_str().unwrap_or_default().to_string();
                     log.lock().unwrap().push(method.clone());
-                    Json(match rpc_result(&method, &body["params"]) {
+                    Json(match rpc(&method, &body["params"]) {
                         Ok(result) => json!({ "jsonrpc": "2.0", "id": body["id"], "result": result }),
                         Err(error) => json!({ "jsonrpc": "2.0", "id": body["id"], "error": error }),
                     })
@@ -212,6 +218,99 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
     }
+}
+
+#[tokio::test]
+async fn stale_preflight_recovers_from_one_bot_request_and_reports_one_winner() -> anyhow::Result<()> {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use timba_oracle::{db::OracleDatabase, solana::Keypair};
+    use timba_protocol::contracts::{GameAccount, GameType, PROGRAM_ID};
+
+    let players = [Keypair::generate().address(), Keypair::generate().address()];
+    let full = GameAccount {
+        creator: players[0],
+        game_type: GameType::Coinflip,
+        ticket_amount: 10,
+        max_tickets: 2,
+        min_tickets: 2,
+        tickets_count: 2,
+        token_mint: timba_protocol::Address([2; 32]),
+        created_at: timba_common::time::now_secs() as u64,
+        timeout: 3600,
+        last_slot: 99,
+        is_private: false,
+        total_amount: 20,
+        participants: players.to_vec(),
+    };
+    let data = base64::engine::general_purpose::STANDARD.encode(full.encode());
+    let sends = AtomicUsize::new(0);
+    let solana = FakeSolana::with_rpc(move |method, params| match method {
+        "getAccountInfo" => Ok(json!({"context": {"slot": 100}, "value": {
+            "data": [data, "base64"], "owner": PROGRAM_ID.to_base58(), "lamports": 1, "executable": false,
+        }})),
+        "getPriorityFeeEstimate" => Ok(json!({"priorityFeeEstimate": 10000})),
+        "sendTransaction" if sends.fetch_add(1, Ordering::SeqCst) == 0 => Err(json!({
+            "code": -32002,
+            "message": "Transaction simulation failed: Error processing Instruction 2: custom program error: 0x1bbe",
+        })),
+        "sendTransaction" => Ok(json!("landed-sig")),
+        "getSignatureStatuses" => Ok(json!({"value": [{"slot": 101, "confirmationStatus": "confirmed", "err": null}]})),
+        _ => rpc_result(method, params),
+    })
+    .await;
+
+    let (tx, mut notifications) = tokio::sync::mpsc::unbounded_channel();
+    let bot = Router::new().route(
+        "/internal/completed",
+        post(move |Json(body): Json<Value>| async move {
+            tx.send(body).expect("bot listening");
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let oracle = Oracle::new(&solana).set("BOT_INTERNAL_URL", &format!("http://{}", listener.local_addr()?));
+    tokio::spawn(async move { axum::serve(listener, bot).await.expect("bot server") });
+    let server = oracle.spawn();
+    server.wait_for_output("Oracle services initialized").await;
+    let http = timba_common::http_client::client_builder().build()?;
+    let commitment: Value = http
+        .post(server.url("/generate-hash"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"gameType": "coinflip"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let game = commitment["gameAddress"].as_str().expect("game address");
+    let roster = players.map(|key| key.to_base58());
+    let db = OracleDatabase::open(oracle.dir.path().join("oracle.sqlite").to_str().expect("database path"))?;
+    db.replace_game_players(game, &roster)?;
+
+    let started = Instant::now();
+    http.post(server.url("/games/complete-now"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"gameAddress": game}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let body = tokio::time::timeout(Duration::from_secs(5), notifications.recv())
+        .await
+        .unwrap_or_else(|_| panic!("missing winner notification: {}", server.output()))
+        .expect("notification");
+    println!("Bot request to winner notification took {:?}", started.elapsed());
+    assert_eq!(body["gameAddress"], game);
+    assert_eq!(body["winnerTxSignature"], "landed-sig");
+    assert_eq!(body["totalPot"], 20);
+    assert!(roster.iter().any(|player| body["winnerAddress"] == *player));
+    assert_eq!(db.get_game_status(game).as_deref(), Some("completed"));
+    server.signal("TERM");
+    let (status, output) = server.wait().await;
+    assert!(status.success(), "{output}");
+    assert!(notifications.try_recv().is_err());
+    let calls = solana.calls.lock().expect("RPC calls");
+    assert_eq!(calls.iter().filter(|m| *m == "sendTransaction").count(), 2);
+    Ok(())
 }
 
 #[tokio::test]
