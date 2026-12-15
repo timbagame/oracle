@@ -1009,21 +1009,25 @@ impl OracleService {
                 if result.success {
                     self.cancel_completion_retry(&game_address);
                 } else if result.not_ready {
-                    // A preflight rejection follows a ready account read, even on a scan.
-                    // Waiting for players may already have used all the read retries.
-                    if result.error.is_some() {
-                        let next = {
-                            let mut retries = self.retries.lock().expect("completion retries");
-                            let entry = retries.get_mut(&game_address)?;
+                    // The first preflight rejection starts its own bounded sequence:
+                    // waiting for players may have consumed the read retries. Even a
+                    // scan must keep retrying if the next account read also lags.
+                    let next = {
+                        let mut retries = self.retries.lock().expect("completion retries");
+                        let entry = retries.get_mut(&game_address)?;
+                        if result.error.is_some() || entry.preflight_attempt != 0 {
                             entry.preflight_attempt += 1;
-                            entry.preflight_attempt
-                        };
-                        self.schedule_readiness_retry(&game_address, game_key, &trigger, next);
-                    } else if fallback {
-                        self.cancel_completion_retry(&game_address);
+                            Some(entry.preflight_attempt)
+                        } else if fallback {
+                            None
+                        } else {
+                            Some(entry.readiness_attempt + 1)
+                        }
+                    };
+                    if let Some(attempt) = next {
+                        self.schedule_readiness_retry(&game_address, game_key, &trigger, attempt);
                     } else {
-                        let next = self.next_readiness_attempt(&game_address, mode, retry_attempt);
-                        self.schedule_readiness_retry(&game_address, game_key, &trigger, next);
+                        self.cancel_completion_retry(&game_address);
                     }
                 } else if is_transient_completion_failure(result.error.as_deref()) {
                     self.record_transient_completion_failure(&game_address);
@@ -2358,7 +2362,11 @@ mod tests {
         let adapter = ScanAdapter { service: Arc::downgrade(&h.service), completion: h.service.completion.clone() };
         let result = adapter.attempt(AttemptOptions::new(&game)).await.expect("scan").expect("attempt");
         assert!(result.not_ready, "{result:?}");
+        // The next RPC node can also lag. A stale account must not cancel recovery.
+        h.transport.push("getAccountInfo", Ok(game_value(1, 2, 2, BLOCK_TIME as u64, 600)));
         tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 1);
+        tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(h.service.db.get_game_status(&game).as_deref(), Some("completed"));
     }
 
@@ -2548,6 +2556,10 @@ mod tests {
         h.service.retries.lock().unwrap().insert(game.clone(), active_entry(RetryMode::Transient, 2, None));
         assert_eq!(retry(1, RetryMode::Transient).await, None, "stale attempt number");
         assert_eq!(retry(2, RetryMode::Readiness).await, None, "different mode");
+        // A timer that already fired owns the active read until it finishes.
+        h.service.retries.lock().expect("retries").insert(game.clone(), active_entry(RetryMode::Readiness, 1, None));
+        assert_eq!(h.service.complete_game_now(&game).await, None);
+        h.service.retries.lock().expect("retries").insert(game.clone(), active_entry(RetryMode::Transient, 2, None));
         let result = retry(2, RetryMode::Transient).await.unwrap();
         assert!(result.not_ready, "expected retry runs");
         h.service.cancel_completion_retry(&game);
