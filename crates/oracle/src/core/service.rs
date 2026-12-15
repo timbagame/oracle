@@ -1025,6 +1025,14 @@ impl OracleService {
                         }
                     };
                     if let Some(attempt) = next {
+                        // The same contract error also covers a closed settlement window.
+                        // Count one failure per exhausted burst so scans eventually stop.
+                        if attempt > READINESS_RETRY_DELAYS_MS.len() && result.error.is_some() {
+                            log_db_error(
+                                self.db.increment_completion_attempts(&game_address),
+                                "Failed to count exhausted preflight retries",
+                            );
+                        }
                         self.schedule_readiness_retry(&game_address, game_key, &trigger, attempt);
                     } else {
                         self.cancel_completion_retry(&game_address);
@@ -2320,8 +2328,28 @@ mod tests {
         assert_eq!(h.transport.calls_for("sendTransaction").len(), 4);
         assert!(h.service.retries.lock().expect("retries").is_empty());
         let state = h.service.db.get_completion_attempt_state(&game).expect("tracked game");
-        assert_eq!(state.completion_attempts, 0);
+        assert_eq!(state.completion_attempts, 1);
         assert_eq!(state.status, "pending");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_preflight_rejections_eventually_stop_scans() {
+        let h = harness();
+        // A full game past its settlement window also returns GameNotReadyForOracle.
+        let (game, _) = ready_game(&h);
+        let adapter = ScanAdapter { service: Arc::downgrade(&h.service), completion: h.service.completion.clone() };
+        for attempts in 1..=MAX_COMPLETION_ATTEMPTS {
+            for _ in 0..4 {
+                h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, NOT_READY_SIMULATION)));
+            }
+            assert!(adapter.attempt(AttemptOptions::new(&game)).await.expect("scan").expect("attempt").not_ready);
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let state = h.service.db.get_completion_attempt_state(&game).expect("tracked game");
+            assert_eq!(state.completion_attempts, attempts);
+            assert_eq!(state.completion_failure_kind, Some(CompletionFailureKind::Permanent));
+        }
+        assert_eq!(adapter.attempt(AttemptOptions::new(&game)).await.expect("scan"), None);
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 20);
     }
 
     #[tokio::test(start_paused = true)]
