@@ -148,7 +148,9 @@ fn cooling_down(next_eligible_at: i64, now: i64) -> bool {
 }
 
 fn is_fallback_scan_trigger(trigger: &str) -> bool {
-    trigger == "fallback scan" || trigger.starts_with("fallback scan retry")
+    trigger == "fallback scan"
+        || trigger.starts_with("fallback scan retry")
+        || trigger.starts_with("fallback scan readiness retry")
 }
 
 fn iso_time(ms: i64) -> String {
@@ -904,8 +906,13 @@ impl OracleService {
                 } else {
                     // A fresh bot/event wake-up can consume a pending readiness
                     // retry immediately instead of waiting behind a stale-read
-                    // timer, while transient retries stay coalesced.
-                    if retry_attempt == 0 && existing.mode == RetryMode::Readiness && existing.timer.is_some() {
+                    // timer. Once preflight disagreed, keep the timer: a concurrent
+                    // scan may supply a snapshot from before the last join.
+                    if retry_attempt == 0
+                        && existing.mode == RetryMode::Readiness
+                        && existing.preflight_attempt == 0
+                        && existing.timer.is_some()
+                    {
                         cancel_timer(existing.timer.take());
                         existing.game_key = game_key.or(existing.game_key);
                         existing.trigger = trigger.to_string();
@@ -2314,9 +2321,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn stale_preflight_timer_survives_a_concurrent_scan_and_bot_wakeup() {
+        let h = harness();
+        let (game, _) = ready_game(&h);
+        h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, NOT_READY_SIMULATION)));
+        h.service.clone().try_auto_complete(None, game.clone(), "joined".into()).await;
+
+        let adapter = ScanAdapter { service: Arc::downgrade(&h.service), completion: h.service.completion.clone() };
+        let mut stale = AttemptOptions::new(&game);
+        stale.readiness = Some(Readiness {
+            ready: false,
+            game_account: Some(crate::core::testing::game_account(1, 2, 2, BLOCK_TIME as u64, 600)),
+            evaluated_at: Some(BLOCK_TIME),
+        });
+        stale.skip_readiness_check = true;
+        assert_eq!(adapter.attempt(stale).await.expect("scan"), None);
+        assert_eq!(h.service.complete_game_now(&game).await, None);
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 1);
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert_eq!(h.service.db.get_game_status(&game).as_deref(), Some("completed"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn stale_preflight_during_a_scan_retries_before_the_next_scan() {
         let h = harness();
         let (game, _) = ready_game(&h);
+        // Only scans can recover a legacy row at the attempt limit.
+        exec_sql(
+            h._dir.path(),
+            &format!(
+                "UPDATE game_tracking SET completion_attempts = {MAX_COMPLETION_ATTEMPTS},
+                 completion_failure_kind = NULL WHERE game_address = '{game}'"
+            ),
+        );
         h.transport.push("sendTransaction", Err(RpcError::json_rpc(-32002, NOT_READY_SIMULATION)));
         let adapter = ScanAdapter { service: Arc::downgrade(&h.service), completion: h.service.completion.clone() };
         let result = adapter.attempt(AttemptOptions::new(&game)).await.expect("scan").expect("attempt");
