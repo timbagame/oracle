@@ -3026,6 +3026,16 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert!(h.service.restart_event_listeners_with_retries("https://b").await.is_err());
         assert_eq!(started.elapsed(), Duration::from_millis(750), "250 ms, 500 ms, then no delay after failure");
+
+        // A single wait after the last failure would also total 750 ms. Resume the first
+        // retry late and check that the second retry still waits its full 500 ms.
+        let restart = h.service.restart_event_listeners_with_retries("https://b");
+        tokio::pin!(restart);
+        assert!(futures::poll!(&mut restart).is_pending());
+        tokio::time::advance(Duration::from_millis(400)).await;
+        let resumed = tokio::time::Instant::now();
+        assert!(restart.await.is_err());
+        assert_eq!(resumed.elapsed(), Duration::from_millis(500));
     }
 
     #[tokio::test]
