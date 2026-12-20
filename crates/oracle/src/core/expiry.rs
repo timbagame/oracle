@@ -140,7 +140,8 @@ mod tests {
         timers.schedule("game", key, expires_at);
         assert_eq!(timers.scheduled("game"), Some(expires_at));
         let started = tokio::time::Instant::now();
-        assert_eq!(fired.recv().await.unwrap(), ("game".to_string(), key));
+        let wakeup = tokio::time::timeout(Duration::from_secs(35), fired.recv()).await.expect("game expiry");
+        assert_eq!(wakeup, Some(("game".to_string(), key)));
         let waited = started.elapsed().as_millis() as i64;
         assert!((29_000..=31_000 + EXPIRY_GRACE_MS).contains(&waited), "waited {waited}ms");
         assert_eq!(timers.scheduled("game"), None);
@@ -156,7 +157,8 @@ mod tests {
         timers.schedule("moved", Address([2; 32]), now + 5);
         timers.schedule("moved", Address([2; 32]), now + 500);
         let started = tokio::time::Instant::now();
-        assert_eq!(fired.recv().await.unwrap().0, "late");
+        let wakeup = tokio::time::timeout(Duration::from_secs(2), fired.recv()).await.expect("past deadline");
+        assert_eq!(wakeup, Some(("late".to_string(), Address([1; 32]))));
         assert_eq!(started.elapsed().as_millis() as i64, MIN_EXPIRY_DELAY_MS);
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert!(fired.try_recv().is_err(), "the replaced deadline never fires");

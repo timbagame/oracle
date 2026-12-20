@@ -1389,6 +1389,24 @@ mod tests {
         wait_until(|| !h.processor.buffers.lock().unwrap().contains_key(&game)).await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_second_join_cannot_flush_the_next_batch_early() {
+        let h = harness(100);
+        let game = tracked(&h);
+        h.processor.handle_player_event(join(&game, "p1", 0, 1)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        h.processor.handle_player_event(join(&game, "p2", 1, 2)).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(h.db.get_game_players(&game), ["p1", "p2"]);
+
+        // A stray timer from p2 would expire at 150 ms, before p3's batch is due at 210 ms.
+        h.processor.handle_player_event(join(&game, "p3", 2, 3)).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(h.db.get_game_players(&game), ["p1", "p2"]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(h.db.get_game_players(&game), ["p1", "p2", "p3"]);
+    }
+
     #[tokio::test]
     async fn player_buffer_guards() {
         let h = harness(0);

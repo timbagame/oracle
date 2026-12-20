@@ -3017,6 +3017,17 @@ mod tests {
         assert!(!h.service.db().is_open());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn listener_restarts_delay_only_between_attempts() {
+        let mut config = OracleConfig::for_tests();
+        // Reject each subscription synchronously so only the retry delays advance the clock.
+        config.solana_ws_endpoint = Some("ws://".into());
+        let h = harness_with(config, Keypair::generate(), &["https://a", "https://b"]);
+        let started = tokio::time::Instant::now();
+        assert!(h.service.restart_event_listeners_with_retries("https://b").await.is_err());
+        assert_eq!(started.elapsed(), Duration::from_millis(750), "250 ms, 500 ms, then no delay after failure");
+    }
+
     #[tokio::test]
     async fn listener_restarts_give_up_after_three_attempts() {
         let mut config = OracleConfig::for_tests();
