@@ -1394,6 +1394,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skipping_the_readiness_check_still_loads_a_missing_game_account_before_drawing() {
+        let h = harness(None);
+        let (address, _, _) = store_game(&h, [0x43; 32]);
+        h.db.replace_game_players(&address, &players(1)).expect("store player");
+        serve_game(&h, Some(game_account(1, 1, 1, 0, 60)));
+        serve_submission(&h);
+
+        let options = AttemptOptions {
+            skip_readiness_check: true,
+            readiness: Some(Readiness { ready: false, game_account: None, evaluated_at: None }),
+            ..AttemptOptions::new(&address)
+        };
+        let result = h.manager.attempt_game_completion(options).await.expect("attempt").expect("stored game");
+        assert!(result.success, "{result:?}");
+        assert_eq!(h.transport.calls_for("getAccountInfo").len(), 1);
+        assert_eq!(h.transport.calls_for("sendTransaction").len(), 1);
+    }
+
+    #[tokio::test]
     async fn attempts_record_not_ready_outcomes() {
         let h = harness(None);
         let (address, _, _) = store_game(&h, [0x2e; 32]);

@@ -728,6 +728,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn limits_the_last_page_to_the_remaining_signature_budget() {
+        let game = Address([7; 32]);
+        let history = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+        let (transport, rpc) = chain(history.into_iter().map(|sig| (sig, None)).collect());
+        let sync = PlayerRegistrySync::with_limits(rpc, PROGRAM_ID, 10, 6, 4);
+        let signatures = sync.collect_signatures(&game, Some(11)).await.expect("two pages");
+        assert_eq!(signature_limits(&transport), [10, 1]);
+        assert_eq!(signatures.len(), 11);
+        assert_eq!(signatures[0].0, "k", "the oldest signature inside the budget comes first");
+    }
+
+    #[tokio::test]
     async fn pages_beyond_the_ticket_count_to_find_earlier_joins() {
         let game = Address([7; 32]);
         let (survivor, replacement) = (key(), key());

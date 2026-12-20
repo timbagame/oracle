@@ -631,6 +631,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn distinguishes_successful_and_reverted_receipts() {
+        for (status, success) in [("0x1", true), ("0x0", false)] {
+            let client = answering(json!({"status": status, "blockNumber": "0xa"}));
+            let receipt = client.get_transaction_receipt("0xt1").await.expect("receipt response");
+            assert_eq!(receipt, Some(Receipt { success, block_number: 10 }), "{status}");
+        }
+    }
+
+    #[tokio::test]
     async fn reports_missing_blocks_and_empty_contract_results() {
         let error = answering(Value::Null).get_block(Some(9)).await.unwrap_err();
         assert_eq!(error.to_string(), RpcError::InvalidResponse("Block could not be found".into()).to_string());

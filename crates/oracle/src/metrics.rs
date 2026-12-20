@@ -57,7 +57,8 @@ impl Default for OracleMetrics {
 
 fn push_bounded<T>(buffer: &mut VecDeque<T>, value: T, max: usize) {
     buffer.push_back(value);
-    while buffer.len() > max {
+    // The limit is fixed for the lifetime of the buffer, so one push can evict at most one record.
+    if buffer.len() > max {
         buffer.pop_front();
     }
 }
@@ -109,16 +110,15 @@ mod tests {
     #[test]
     fn trims_history() {
         let metrics = OracleMetrics::new(2);
-        for i in 0..3 {
+        for (game, expected) in [("0", vec!["0"]), ("1", vec!["0", "1"]), ("2", vec!["1", "2"])] {
             metrics.record_completion(CompletionRecord {
-                game_address: i.to_string(),
+                game_address: game.to_string(),
                 outcome: CompletionOutcome::Success,
                 error: None,
             });
+            let records = metrics.completion_records();
+            assert_eq!(records.iter().map(|r| r.game_address.as_str()).collect::<Vec<_>>(), expected);
         }
-        let records = metrics.completion_records();
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[0].game_address, "1");
         metrics.reset();
         assert!(metrics.completion_records().is_empty());
     }
@@ -141,6 +141,10 @@ mod tests {
         let scans = metrics.scan_cycles();
         assert_eq!(scans.iter().map(|s| s.completed).collect::<Vec<_>>(), vec![1, 2]);
         assert_eq!(metrics.cleanup_sweeps(), vec![cleanup(7)]);
+        metrics.record_cleanup_sweep(cleanup(8));
+        metrics.record_cleanup_sweep(cleanup(9));
+        assert_eq!(metrics.cleanup_sweeps(), vec![cleanup(8), cleanup(9)]);
+        assert_eq!(metrics.scan_cycles(), scans);
         assert!(metrics.completion_records().is_empty());
         metrics.reset();
         assert!(metrics.scan_cycles().is_empty() && metrics.cleanup_sweeps().is_empty());
