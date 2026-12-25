@@ -20,9 +20,19 @@ on:
       - scripts/test-mutants.sh
       - scripts/mutants-post.sh
       - scripts/mutants-post.test.sh
+      - .config/nextest.toml
+      - .github/workflows/mutants.yml
+  # Main builds the cache that pull requests start from.
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
       - .github/workflows/mutants.yml
   schedule:
-    - cron: '0 5 * * 6'
+    # Away from the full hour, when many workflows start and runners are scarce.
+    - cron: '41 5 * * 6'
   workflow_dispatch:
     inputs:
       quarter:
@@ -34,14 +44,14 @@ permissions:
 
 concurrency:
   # A newer push replaces a pull request's run; full runs never cancel.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'full' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && 'cache') || 'full' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  # Each mutant changes one line, so the compiler reuses nearly everything of the one before. Cargo
+  # turns this off in CI, whatever the profile says.
+  CARGO_INCREMENTAL: '1'
 
 jobs:
   changed:
@@ -61,8 +71,7 @@ jobs:
       - name: Install Rust toolchain
         # Installs the channel and components pinned in rust-toolchain.toml.
         run: rustup toolchain install
-      # Pull requests can only restore caches saved on main, so the weekly run
-      # saves it and a pull request never does.
+      # The cache job saves it on main. Pull requests cannot read what another one saved.
       - name: Restore Cargo cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -71,13 +80,13 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: mutants-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          key: mutants-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
           restore-keys: |
             mutants-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Install cargo-mutants
+      - name: Install cargo-mutants and cargo-nextest
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
       - name: Mutate the changed code
         # Missed mutants (2) and timeouts (3) are findings for the comment.
         # Anything else is a broken run.
@@ -114,9 +123,51 @@ jobs:
             build/mutants-part/mutants.out
           if-no-files-found: ignore
 
+  cache:
+    name: Mutants / Cache
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Look for the build
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: mutants-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          lookup-only: true
+      - name: Install Rust toolchain
+        # Installs the channel and components pinned in rust-toolchain.toml.
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: rustup toolchain install
+      - name: Install cargo-nextest
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.154
+      - name: Build the tests the way each mutant does
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo nextest run --no-run --cargo-profile mutants --workspace --locked
+      - name: Save the build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
   plan:
     name: Mutants / Plan
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
@@ -133,7 +184,9 @@ jobs:
 
   mutants:
     name: Mutants / Part ${{ matrix.part }} of 64
-    needs: plan
+    needs: [plan, cache]
+    # Without the cache, each part builds everything itself.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 350
     strategy:
@@ -147,7 +200,6 @@ jobs:
         # Installs the channel and components pinned in rust-toolchain.toml.
         run: rustup toolchain install
       - name: Restore Cargo cache
-        id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -155,13 +207,13 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: mutants-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          key: mutants-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
           restore-keys: |
             mutants-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Install cargo-mutants
+      - name: Install cargo-mutants and cargo-nextest
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
       - name: Mutate part ${{ matrix.part }}
         # Missed mutants (2) and timeouts (3) are the findings; the report
         # job lists them. Anything else is a broken run.
@@ -169,17 +221,6 @@ jobs:
           status=0
           scripts/mutants.sh shard "${{ matrix.part }}/64" || status=$?
           [[ $status == 0 || $status == 2 || $status == 3 ]] || exit "$status"
-      - name: Save Cargo cache
-        # The first part to finish saves it for pull requests and next week.
-        if: ${{ always() && steps.cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: mutants-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

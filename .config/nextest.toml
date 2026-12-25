@@ -1,0 +1,4 @@
+# How scripts/mutants.sh runs the tests of each mutant. One failure settles it, so the tests
+# that still run stop at once.
+[profile.mutants]
+fail-fast = { max-fail = 1, terminate = "immediate" }

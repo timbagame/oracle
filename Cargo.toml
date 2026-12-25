@@ -44,3 +44,12 @@ lto = "thin"
 codegen-units = 1
 strip = true
 overflow-checks = true
+
+# The build of scripts/mutants.sh. Nobody reads the debug info, and optimized dependencies
+# make the tests faster.
+[profile.mutants]
+inherits = "dev"
+debug = false
+
+[profile.mutants.package."*"]
+opt-level = 1

@@ -1,6 +1,11 @@
 # cargo-mutants settings, used by scripts/mutants.sh.
 # Build and test with the lock file, as CI does.
 additional_cargo_args = ["--locked"]
+# One failed test settles a mutant, and cargo-nextest stops there. `cargo test` runs the rest of
+# that program first.
+test_tool = "nextest"
+# The build settings in Cargo.toml.
+profile = "mutants"
 
 exclude_re = [
     # After the reset statement, a game that it changed is pending with zero attempts,
