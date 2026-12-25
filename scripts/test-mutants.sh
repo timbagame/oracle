@@ -28,10 +28,11 @@ printf 'notes\n' >"$repo/crates/oracle/src/notes.md"
 cat >"$work/bin/cargo" <<'CARGO'
 #!/bin/bash
 if [[ $1 == mutants && $2 == --version ]]; then echo "cargo-mutants ${FAKE_VERSION:-27.1.0}"; exit 0; fi
-if [[ $1 == nextest ]]; then exit "${FAKE_NEXTEST:-0}"; fi
+if [[ $1 == nextest && $2 == --version ]]; then exit "${FAKE_NEXTEST:-0}"; fi
 printf '%s\n' "$*" >>"$CARGO_CALLS"
-env | grep '_RUNNER=' >"$CARGO_CALLS.runner"
-echo "${NEXTEST_PROFILE:-}" >"$CARGO_CALLS.profile"
+env | grep '_RUNNER=' >"$CARGO_CALLS.$1.runner"
+echo "${NEXTEST_PROFILE:-}" >"$CARGO_CALLS.$1.profile"
+[[ $1 == nextest ]] && exit "${FAKE_BASELINE:-0}"
 [[ $1 == mutants ]] && exit "${FAKE_STATUS:-0}"
 exit 0
 CARGO
@@ -62,10 +63,14 @@ git -C "$repo" -c user.name=t -c user.email=t@example.com commit -q -am "test: c
 expect_code 0 mutants scripts/mutants.sh diff main
 grep -Fq 'mutants --workspace --test-workspace true' "$work/calls" || fail 'dependent tests not included'
 grep -Fq -- '--in-diff build/mutants/changes.diff' "$work/calls" || fail 'no --in-diff'
-# Only this run shows that the unchanged code passes with nextest and the limits.
-grep -Fq -- '--baseline' "$work/calls" && fail 'the unchanged code is not tested first'
+# The unchanged code runs first, with the tests, settings and limits of each mutant.
+[[ $(head -1 "$work/calls") == 'nextest run --cargo-profile mutants --workspace --locked' ]] || fail 'the unchanged code is not tested first'
+for file in runner profile; do
+    cmp -s "$work/calls.nextest.$file" "$work/calls.mutants.$file" || fail "the unchanged code has another $file"
+done
 grep -Fq -- '--in-place' "$work/calls" && fail 'in-place outside CI'
-grep -Fqx "[profile.$(<"$work/calls.profile")]" .config/nextest.toml || fail 'the nextest profile does not exist'
+grep -Fqx "[profile.$(<"$work/calls.mutants.profile")]" .config/nextest.toml || fail 'the nextest profile does not exist'
+grep -Fqx '[profile.mutants]' Cargo.toml || fail 'the build profile does not exist'
 diff="$repo/build/mutants/changes.diff"
 grep -q 'a/crates/oracle/src/a.rs' "$diff" || fail 'a.rs missing from the diff'
 grep -q 'a/crates/oracle/src/nested/n.rs' "$diff" || fail 'nested file missing from the diff'
@@ -85,6 +90,9 @@ grep -Fq -- '--shard 3/64 --sharding round-robin' "$work/calls" || fail 'shard a
 # cargo-mutants' exit status (2 missed, 3 timeout) passes through; the workflow decides.
 expect_code 2 mutants env FAKE_STATUS=2 scripts/mutants.sh shard 0/64
 expect_code 3 mutants env FAKE_STATUS=3 scripts/mutants.sh shard 0/64
+# Tests that fail without a change would catch every mutant.
+expect_code 100 mutants env FAKE_BASELINE=100 scripts/mutants.sh shard 0/64
+grep -q '^mutants' "$work/calls" && fail 'mutated code whose tests fail'
 
 # Bad arguments; missing tools and a wrong cargo-mutants version are installed first.
 expect_code 2 mutants scripts/mutants.sh
@@ -146,7 +154,7 @@ grep -q '^api -X DELETE repos/o/r/issues/comments/99$' "$work/calls" || fail 'co
 # A test that allocates forever must abort, not take the runner down with it.
 if command -v prlimit >/dev/null; then
     expect_code 0 mutants scripts/mutants.sh shard 0/64
-    grep -q 'prlimit --as=2147483648$' "$work/calls.runner" || fail 'tests run without a memory limit'
+    grep -q 'prlimit --as=2147483648$' "$work/calls.mutants.runner" || fail 'tests run without a memory limit'
 fi
 # CI installs the versions the script expects.
 versions=$(sed -n 's/^version=//p; s/^nextest=//p' scripts/mutants.sh | paste -sd ' ')

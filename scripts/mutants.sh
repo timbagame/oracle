@@ -26,7 +26,9 @@ mkdir -p "$output"
 # .config/nextest.toml
 export NEXTEST_PROFILE=mutants
 args=(--workspace --test-workspace true --no-shuffle --output "$output"
-    --timeout "${MUTANTS_TIMEOUT:-300}")
+    --timeout "${MUTANTS_TIMEOUT:-300}"
+    # Done below, for all packages.
+    --baseline skip)
 # A CI checkout is disposable: mutate it in place, so the restored build
 # cache serves every mutant. Elsewhere cargo-mutants works on a copy.
 if [[ -n ${CI:-} ]]; then args+=(--in-place); fi
@@ -57,4 +59,7 @@ esac
 if command -v prlimit >/dev/null; then
     export "CARGO_TARGET_$(uname -m | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_GNU_RUNNER=prlimit --as=$((2 << 30))"
 fi
+# Each mutant runs the tests of all packages. One that fails without any change would count every
+# mutant as caught, and cargo-mutants itself only checks the packages it mutates.
+cargo nextest run --cargo-profile mutants --workspace --locked
 cargo mutants "${args[@]}"

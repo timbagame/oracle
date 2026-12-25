@@ -98,7 +98,7 @@ jobs:
         # A change to the setup itself gets a real run of part 0 of 64. Its
         # findings aren't in the comment: they aren't this pull request's.
         run: |
-          if git diff --quiet HEAD^1 -- .cargo/mutants.toml scripts/mutants.sh scripts/mutants-comment.sh scripts/mutants-post.sh scripts/mutants-post.test.sh .github/workflows/mutants.yml; then
+          if git diff --quiet HEAD^1 -- .cargo/mutants.toml .config/nextest.toml scripts/mutants.sh scripts/mutants-comment.sh scripts/mutants-post.sh scripts/mutants-post.test.sh .github/workflows/mutants.yml; then
             echo "The setup didn't change."
           else
             status=0
@@ -259,10 +259,23 @@ jobs:
           missed=$(cat results/*/missed.txt 2>/dev/null | sort -u || true)
           timeouts=$(cat results/*/timeout.txt 2>/dev/null | sort -u || true)
           parts=$(jq -r 'map(tostring) | join(", ")' <<< "$PARTS")
+          # A part that failed before its first mutant leaves no results.
+          lost=$(jq -r '.[]' <<< "$PARTS" | while read -r part; do
+            [[ -d results/mutants-part-$part ]] || echo "$part"
+          done | paste -sd ' ')
+          has_findings=false
+          if [[ -n $missed || -n $timeouts || -n $lost || $JOBS != success ]]; then has_findings=true; fi
           {
             echo "Parts $parts of 64: [run]($RUN), jobs $JOBS."
             echo
-            if [[ -z $missed && -z $timeouts ]]; then
+            if [[ -n $lost ]]; then
+              echo "**No results from part $lost, so its mutants are not listed.** Rerun the failed jobs of the run."
+              echo
+            elif [[ $JOBS != success ]]; then
+              echo '**At least one part did not finish, so mutants may be missing here.** Rerun the failed jobs of the run.'
+              echo
+            fi
+            if [[ $has_findings == false ]]; then
               echo 'Every mutant in these parts was caught.'
             fi
             if [[ -n $missed ]]; then
@@ -281,8 +294,6 @@ jobs:
           } > report.md
           head -c 900000 report.md >> "$GITHUB_STEP_SUMMARY"
           printf '\n\n[Full report artifact](%s#artifacts)\n' "$RUN" >> "$GITHUB_STEP_SUMMARY"
-          has_findings=false
-          if [[ -n $missed || -n $timeouts ]]; then has_findings=true; fi
           scripts/mutants-post.sh report.md "$has_findings"
       - name: Upload weekly report
         if: always()
