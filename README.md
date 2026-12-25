@@ -138,7 +138,7 @@ cargo llvm-cov --workspace --locked --lcov --output-path coverage/lcov.info
 python3 scripts/check-coverage.py coverage/lcov.info coverage-scope.json
 ```
 
-Mutation testing checks that the tests would notice a change to the code. [cargo-mutants](https://mutants.rs) changes it in small ways, such as flipping a comparison or emptying a function, and runs the crate's tests for each change. A change no test notices is a missed mutant. It needs `cargo-mutants` 27.1.0:
+Mutation testing checks that the tests would notice a change to the code. [cargo-mutants](https://mutants.rs) changes it in small ways, such as flipping a comparison or emptying a function, and runs the crate's tests for each change. A change no test notices is a missed mutant. It needs `cargo-mutants` 27.1.0 and [cargo-nextest](https://nexte.st), and installs them when they are missing:
 
 ```bash
 scripts/mutants.sh diff origin/main   # the lines of crates/*/src this branch changed
