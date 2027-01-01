@@ -13,9 +13,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-consensus"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "029de86d68e1024179c48912531f06ebcbb663ed6862b44107f58b23a7fc30dd"
+checksum = "5fe22b786ce0ef6dff31d3fd474904b944bdc776c5d33665a5633d6811eb8a02"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -40,9 +40,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-consensus-any"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ca574464f5b82b10dd799f8a5ea88f714ffa5ef9ff41962403b67f1a40429e2"
+checksum = "08d5ff66dbb009850427ea9d917257a1e09b9dde56e683fb25db47cb20b1cdb8"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -120,9 +120,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-eips"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e9260c47de2635e25f5dc481590e0a1cf3381d48182046beb5fba6837c77398"
+checksum = "a757fcdb450fe1eb5a6613851dc360baf9044ed6db06f1475f3f13251f1d43e9"
 dependencies = [
  "alloy-eip2124",
  "alloy-eip2930",
@@ -157,9 +157,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-json-rpc"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6022cf6aed6ec91fa71395dfb12b65056a6be3c9294f66ed64d74f0a6870ea0f"
+checksum = "f78d9baeaa53d64d97bfdd367db470a7c844c5ad5b217a3193e71b1dc6015888"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -172,9 +172,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-network"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86d5c79f4f9c84c00aee99d5004b43330c1067e5cc2e46c336cf76b22ae61817"
+checksum = "b5836e5d1021136813e1a5048a473fa7b7593caf1184f9c51860a88dff94cea1"
 dependencies = [
  "alloy-consensus",
  "alloy-consensus-any",
@@ -198,9 +198,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-network-primitives"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c8b3e5e1547eda73eb627eed567f01781928489d88097e7d73d0a1b983b4a85"
+checksum = "c6f195beda235af0bbb1686132bd8ff052ffc28e4007cadd2fd6b4e005301425"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -261,9 +261,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-rpc-types-any"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2b8ae6a206c9fff76367ba9f56e8c40483270e4ffe3c50ade16eb9f5ce6d4d1"
+checksum = "8cac3cffa1382292a790fd468a2530b72de3b64edb5542347468cf2c769d1aad"
 dependencies = [
  "alloy-consensus-any",
  "alloy-network-primitives",
@@ -276,9 +276,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-rpc-types-eth"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "452b16d8e7a518763007a37412fcf18a7afc8b15c8a9aca5033dfc78d17ce3d7"
+checksum = "860162bf93cebc9195bcec69027c3a8dc38aacbcda9cd1d5740855a4c7e938c6"
 dependencies = [
  "alloy-consensus",
  "alloy-consensus-any",
@@ -298,9 +298,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-serde"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "383b11184982ac65fa55a1cd524faf6d23065c51dd59e9af0b171d5f66fc93d8"
+checksum = "f18e8873c188b015a3bfc5f5c4ee6bbfc03aa5b99556aaf140e825479a8d0dbc"
 dependencies = [
  "alloy-primitives",
  "serde",
@@ -309,9 +309,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-signer"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f00b11259fad69979fc50d8f945459667651beed25066ba6a451235b7e6902a2"
+checksum = "285b0c5493f6255dd3ab06c823b13dce010a5907b97e95916367cf2cd7884ddc"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -324,9 +324,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-signer-local"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc2224c93d99e00cb1c4d24a8866c283e8894d9bdb085b1627dcf8318903ec5"
+checksum = "748ad68eb1a86d035ac47053846de8853c41126fe0054eee3ac7bdbfe3835bbe"
 dependencies = [
  "alloy-consensus",
  "alloy-network",
@@ -429,9 +429,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-tx-macros"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa9da9b4d7553efe723bd77c0d2a9cd560a585b74b0ecc3bdff4dfc4db2db8c3"
+checksum = "a57440b6064243c36d6c3ca1bb20e259408280c2804aa81913840a9ab94f461a"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -1617,7 +1617,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3214,7 +3214,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3270,7 +3270,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3826,7 +3826,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3937,8 +3937,8 @@ dependencies = [
 
 [[package]]
 name = "timba-protocol"
-version = "0.18.5"
-source = "git+https://github.com/timbagame/protocol?tag=v0.18.5#af0b55cf38e6d874b48c227f6205dcc10e2028b2"
+version = "0.18.6"
+source = "git+https://github.com/timbagame/protocol?tag=v0.18.6#ba79c2ca7b5a250747fc68e659a966d3b0328bfc"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -4428,7 +4428,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

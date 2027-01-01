@@ -81,7 +81,7 @@ jobs:
           restore-keys: ${{ github.event_name == 'pull_request' && format('tests-{0}-{1}-', runner.os, hashFiles('rust-toolchain.toml')) || '' }}
       - name: Install Cargo tools
         # Installs the versions pinned in mise.toml, and caches them.
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           cache_save: ${{ github.ref == 'refs/heads/main' }}
       - name: Audit dependencies
@@ -174,7 +174,7 @@ jobs:
         run: rustup toolchain install "$NIGHTLY" --profile minimal --component llvm-tools-preview
       - name: Install cargo-llvm-cov
         # The version pinned in mise.toml, built with the nightly toolchain.
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           install_args: cargo:cargo-llvm-cov
           cache_key_prefix: mise-nightly
